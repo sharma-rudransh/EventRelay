@@ -1,0 +1,50 @@
+# Local project instructions and private notes
+/AGENTS.md
+/.eventrelay/
+
+# Environment files and local credentials
+.env
+.env.*
+!.env.example
+.envrc
+.aws/
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.pgpass
+pgpass.conf
+
+# Dependencies, builds, and caches
+node_modules/
+dist/
+build/
+out/
+.next/
+.turbo/
+.cache/
+*.tsbuildinfo
+
+# Local logs, temporary files, and generated test evidence
+logs/
+*.log
+tmp/
+temp/
+*.tmp
+*.bak
+coverage/
+test-results/
+playwright-report/
+test-artifacts/
+benchmarks/raw/
+*.har
+
+# Local database files and dumps
+pgdata/
+*.dump
+*.sql.gz
+
+# Operating system metadata
+Thumbs.db
+.DS_Store
