@@ -2,7 +2,9 @@
   "name": "@eventrelay/mock-receiver",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node src/server.ts" },
+  "scripts": {
+    "start": "node src/server.ts"
+  },
   "dependencies": {
     "express": "^5.1.0",
     "zod": "^4.0.0"

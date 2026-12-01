@@ -2,9 +2,15 @@
   "name": "eventrelay",
   "private": true,
   "type": "module",
-  "workspaces": ["apps/*"],
-  "engines": { "node": ">=24.20.0 <25" },
+  "workspaces": [
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
   "scripts": {
+    "format": "prettier --ignore-path .gitignore --write .",
+    "format:check": "prettier --ignore-path .gitignore --check .",
     "start:api": "npm run start --workspace @eventrelay/api",
     "start:receiver": "npm run start --workspace @eventrelay/mock-receiver",
     "typecheck": "tsc --noEmit",
@@ -14,6 +20,7 @@
     "@types/express": "^5.0.0",
     "@types/node": "^24.0.0",
     "@types/supertest": "^6.0.0",
+    "prettier": "3.10.1",
     "supertest": "^7.1.0",
     "typescript": "^6.0.0",
     "vitest": "^4.1.0"

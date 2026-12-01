@@ -21,21 +21,22 @@ $event = @{ type = 'order.created'; data = @{ orderId = 'demo-1' } } | ConvertTo
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4000/webhooks -ContentType 'application/json' -Body $event
 ```
 
-| Request | Expected result |
-|---|---|
-| `GET /health` on port 3000 | `200 {"status":"ok"}` |
-| Valid `POST /webhooks` on port 4000 | `200 {"received":true,"type":"order.created"}` for the sample above |
-| Malformed JSON or invalid event fields | 400 |
-| Body over 64 KiB | 413 |
-| Unsupported content type or encoding | 415 |
+| Request                                | Expected result                                                     |
+| -------------------------------------- | ------------------------------------------------------------------- |
+| `GET /health` on port 3000             | `200 {"status":"ok"}`                                               |
+| Valid `POST /webhooks` on port 4000    | `200 {"received":true,"type":"order.created"}` for the sample above |
+| Malformed JSON or invalid event fields | 400                                                                 |
+| Body over 64 KiB                       | 413                                                                 |
+| Unsupported content type or encoding   | 415                                                                 |
 
 The receiver expects an `application/json` object with a nonblank `type` of up to 128 characters and a `data` object. Its acknowledgement confirms receipt in memory. Durable ingestion, forwarding and delivery workers are future milestones.
 
 ## Verify
 
 ```powershell
+npm.cmd run format:check
 npm.cmd run typecheck
 npm.cmd test
 ```
 
-The tests exercise both Express apps on temporary ports. GitHub Actions runs the locked install, type check and tests on pull requests and pushes to main.
+Git checks out text files with LF line endings on Windows, Linux and macOS. Run `npm run format` to apply Prettier. GitHub Actions checks formatting, types and tests on pull requests and pushes to main. The HTTP tests exercise both Express apps on temporary ports.

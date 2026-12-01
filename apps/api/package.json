@@ -2,6 +2,10 @@
   "name": "@eventrelay/api",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node src/server.ts" },
-  "dependencies": { "express": "^5.1.0" }
+  "scripts": {
+    "start": "node src/server.ts"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
 }
