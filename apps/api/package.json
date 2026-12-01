@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/server.ts"
+    "start": "node --env-file-if-exists=../../.env src/server.ts"
   },
   "dependencies": {
+    "better-auth": "^1.7.29",
     "express": "^5.1.0"
   }
 }

@@ -1,8 +1,50 @@
-import express from "express";
+import express, { type ErrorRequestHandler } from "express";
+import { betterAuth } from "better-auth";
+import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
+import type { Pool } from "pg";
+import { tenantRoutes } from "./tenants.ts";
 
-export const app = express();
-app.disable("x-powered-by");
+export function createApp(database: Pool, baseURL: string, secret: string) {
+  if (secret.length < 32)
+    throw new Error(
+      "Set BETTER_AUTH_SECRET to a random secret of at least 32 characters",
+    );
+  const auth = betterAuth({
+    database,
+    baseURL,
+    secret,
+    emailAndPassword: { enabled: true },
+    session: { cookieCache: { enabled: false } },
+    telemetry: { enabled: false },
+  });
+  const app = express();
+  app.disable("x-powered-by");
 
-app.get("/health", (_req, res) => {
-  res.set("Cache-Control", "no-store").json({ status: "ok" });
-});
+  app.get("/health", (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ status: "ok" });
+  });
+
+  app.all("/api/auth/*splat", toNodeHandler(auth));
+  app.use(
+    "/v1",
+    tenantRoutes(database, async (req) => {
+      const session = await auth.api.getSession({
+        headers: fromNodeHeaders(req.headers),
+      });
+      return session?.user.id ?? null;
+    }),
+  );
+  const handleError: ErrorRequestHandler = (error, _req, res, next) => {
+    if (res.headersSent) {
+      next(error);
+      return;
+    }
+    const status =
+      error.status === 413 ? 413 : error.status === 400 ? 400 : 500;
+    res
+      .status(status)
+      .json({ error: status === 500 ? "internal_error" : "invalid_request" });
+  };
+  app.use(handleError);
+  return app;
+}

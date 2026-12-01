@@ -1,0 +1,189 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import request from "supertest";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { createApp } from "../../../apps/api/src/app.ts";
+import { migrate } from "../src/migrate.ts";
+import { createPool } from "../src/pool.ts";
+import { saveEvent } from "../src/records.ts";
+
+const pool = createPool();
+const origin = "http://127.0.0.1:3000";
+const app = createApp(pool, origin, randomBytes(32).toString("hex"));
+const accounts = new Map<string, ReturnType<typeof request.agent>>();
+const emails: string[] = [];
+let owner: string;
+let outsider: string;
+let member: string;
+const header = { "X-EventRelay-Request": "1" };
+const organizations: string[] = [];
+
+function client(user: string | null) {
+  if (!user) return request(app);
+  const agent = accounts.get(user);
+  if (!agent) throw Error("Unknown fixture identity");
+  return agent;
+}
+
+async function register() {
+  const email = `test-${randomUUID()}@example.test`;
+  const password = randomBytes(32).toString("hex");
+  emails.push(email);
+  const agent = request.agent(app);
+  const signup = await agent
+    .post("/api/auth/sign-up/email")
+    .set("Origin", origin)
+    .send({ email, password, name: "Integration test" })
+    .expect(200);
+  const id: string = signup.body.user.id;
+  accounts.set(id, agent);
+  return { id, email, password, agent };
+}
+
+async function newOrg(user: string) {
+  const result = await client(user)
+    .post("/v1/organizations")
+    .set(header)
+    .send({ name: "Test org" })
+    .expect(201);
+  const id: string = result.body.id;
+  organizations.push(id);
+  return id;
+}
+
+beforeAll(async () => {
+  await migrate(pool);
+  owner = (await register()).id;
+  outsider = (await register()).id;
+  member = (await register()).id;
+});
+afterAll(async () => {
+  try {
+    await pool.query(
+      "DELETE FROM events WHERE organization_id = ANY($1::uuid[])",
+      [organizations],
+    );
+    await pool.query("DELETE FROM organizations WHERE id = ANY($1::uuid[])", [
+      organizations,
+    ]);
+    await pool.query('DELETE FROM "user" WHERE email = ANY($1::text[])', [
+      emails,
+    ]);
+  } finally {
+    await pool.end();
+  }
+});
+
+it("signs in with a password and invalidates the old cookie on sign-out", async () => {
+  const { email, password, id } = await register();
+  const agent = request.agent(app);
+  await agent
+    .post("/api/auth/sign-in/email")
+    .set("Origin", origin)
+    .send({ email, password: "wrong-password" })
+    .expect(401);
+  await agent.get("/v1/organizations").expect(401);
+  const login = await agent
+    .post("/api/auth/sign-in/email")
+    .set("Origin", origin)
+    .send({ email, password })
+    .expect(200);
+  const cookies: string[] = login.get("Set-Cookie") ?? [];
+  expect(cookies.some((cookie) => cookie.includes("HttpOnly"))).toBe(true);
+  const replay = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
+  const session = await agent.get("/api/auth/get-session").expect(200);
+  expect(session.body.user.id).toBe(id);
+  await agent.get("/v1/organizations").expect(200);
+  await agent
+    .post("/api/auth/sign-out")
+    .set("Origin", origin)
+    .send({})
+    .expect(200);
+  await agent.get("/v1/organizations").expect(401);
+  await request(app).get("/v1/organizations").set("Cookie", replay).expect(401);
+});
+
+it("requires a session and an explicit same-origin request header for administration", async () => {
+  await client(null).get("/v1/organizations").expect(401);
+  await client(owner)
+    .post("/v1/organizations")
+    .send({ name: "test" })
+    .expect(403);
+  await client(null)
+    .get("/v1/events/" + randomUUID())
+    .expect(401);
+});
+
+it("rejects a cookie for a session whose server-side expiry has passed", async () => {
+  const { agent, id } = await register();
+  await agent.get("/v1/organizations").expect(200);
+  await pool.query(
+    'UPDATE session SET "expiresAt" = now() - interval \'1 second\' WHERE "userId" = $1',
+    [id],
+  );
+  await agent.get("/v1/organizations").expect(401);
+});
+
+it("restricts organization visibility and membership administration", async () => {
+  const org = await newOrg(owner);
+  await client(owner)
+    .post(`/v1/organizations/${org}/members`)
+    .set(header)
+    .send({ userId: randomUUID() })
+    .expect(404);
+  await client(outsider)
+    .post(`/v1/organizations/${org}/members`)
+    .set(header)
+    .send({ userId: outsider })
+    .expect(404);
+  const invisible = await client(outsider).get("/v1/organizations").expect(200);
+  expect(invisible.body).toEqual([]);
+  await client(owner)
+    .post(`/v1/organizations/${org}/members`)
+    .set(header)
+    .send({ userId: member })
+    .expect(201);
+  const visible = await client(member).get("/v1/organizations").expect(200);
+  expect(visible.body).toEqual([{ id: org, name: "Test org", role: "member" }]);
+  await client(member)
+    .post(`/v1/organizations/${org}/keys`)
+    .set(header)
+    .send({ name: "unauthorized", scope: "events:read" })
+    .expect(404);
+});
+
+it("enforces key scope, organization isolation and immediate revocation", async () => {
+  const org = await newOrg(owner);
+  const other = await newOrg(outsider);
+  const event = await saveEvent(pool, org, "order.created", {});
+  const foreignEvent = await saveEvent(pool, other, "order.created", {});
+  const path = `/v1/organizations/${org}/keys`;
+  await client(outsider)
+    .post(path)
+    .set(header)
+    .send({ name: "foreign", scope: "events:read" })
+    .expect(404);
+  const read = await client(owner)
+    .post(path)
+    .set(header)
+    .send({ name: "reader", scope: "events:read" })
+    .expect(201);
+  const publish = await client(owner)
+    .post(path)
+    .set(header)
+    .send({ name: "publisher", scope: "events:publish" })
+    .expect(201);
+  const auth = { Authorization: `Bearer ${read.body.token}` };
+  await client(null).get(`/v1/events/${event}`).set(auth).expect(200);
+  await client(null).get(`/v1/events/${foreignEvent}`).set(auth).expect(404);
+  await client(null)
+    .get(`/v1/events/${event}`)
+    .set("Authorization", `Bearer ${publish.body.token}`)
+    .expect(403);
+  await client(null).get("/v1/organizations").set(auth).expect(401);
+  await client(outsider)
+    .delete(`/v1/organizations/${other}/keys/${read.body.id}`)
+    .set(header)
+    .expect(404);
+  await client(owner).delete(`${path}/${read.body.id}`).set(header).expect(204);
+  await client(null).get(`/v1/events/${event}`).set(auth).expect(401);
+});
