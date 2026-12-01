@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "apps/*"
+    "apps/*",
+    "packages/*"
   ],
   "engines": {
     "node": ">=24.20.0 <25"
@@ -14,7 +15,9 @@
     "start:api": "npm run start --workspace @eventrelay/api",
     "start:receiver": "npm run start --workspace @eventrelay/mock-receiver",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run apps",
+    "db:migrate": "node --env-file-if-exists=.env packages/database/src/migrate-cli.ts",
+    "test:db": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run packages/database"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

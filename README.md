@@ -33,6 +33,21 @@ The receiver expects an `application/json` object with a nonblank `type` of up t
 
 ## Verify
 
+### PostgreSQL persistence
+
+From the repository root, copy `.env.example` to `.env` and replace the placeholder password. Use `Copy-Item .env.example .env` in PowerShell or `cp .env.example .env` in a POSIX shell for first-time setup. The database requires Docker with Compose v2 or an isolated PostgreSQL 18 database configured with the five `PG*` variables in the example.
+
+```sh
+docker compose up --wait db
+npm run db:migrate
+npm run test:db
+docker compose stop db
+```
+
+Compose binds PostgreSQL to loopback port 55432 and keeps its data in a named volume between starts. Migrations apply each numbered SQL file once. Integration tests create their own organization IDs and exercise committed reads, organization boundaries, constraints and rollback. The database package is internal until authenticated routes are introduced.
+
+### HTTP and code checks
+
 ```powershell
 npm.cmd run format:check
 npm.cmd run typecheck

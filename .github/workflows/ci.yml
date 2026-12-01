@@ -28,3 +28,14 @@ jobs:
       - run: npm run format:check
       - run: npm run typecheck
       - run: npm test
+      - name: Verify PostgreSQL persistence
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "55432"
+          PGUSER: eventrelay
+          PGDATABASE: eventrelay
+        run: |
+          export PGPASSWORD="$(openssl rand -hex 24)"
+          docker compose up --wait --wait-timeout 90 db
+          npm run db:migrate
+          npm run test:db
