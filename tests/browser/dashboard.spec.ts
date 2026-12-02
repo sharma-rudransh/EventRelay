@@ -105,6 +105,19 @@ test("signed receiver fails, retries successfully, then the console catches up a
   await expect(
     page.getByRole("listitem").filter({ hasText: "Attempt 2" }),
   ).toContainText("HTTP 200");
+  for (const [status, color] of [
+    [503, "rgb(239, 68, 68)"],
+    [200, "rgb(16, 185, 129)"],
+  ] as const) {
+    const marker = page.getByText(`HTTP ${status}`, { exact: true });
+    await expect
+      .poll(() =>
+        marker.evaluate(
+          (el) => getComputedStyle(el, "::before").backgroundColor,
+        ),
+      )
+      .toBe(color);
+  }
   await expect(page.getByText("delivered", { exact: true })).toBeVisible();
   await page.screenshot({
     path: test.info().outputPath("failure-lab.png"),
@@ -167,9 +180,110 @@ test("signed receiver fails, retries successfully, then the console catches up a
       path: test.info().outputPath("overview-desktop.png"),
       fullPage: true,
     });
+    const nav = page.getByRole("navigation", { name: "Workspace" });
+    const expanded = (await nav.boundingBox())!;
+    await page.getByRole("button", { name: "Collapse sidebar" }).press("Enter");
+    const toggle = page.getByRole("button", { name: "Expand sidebar" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect
+      .poll(async () => (await nav.boundingBox())!.width)
+      .toBeLessThan(expanded.width / 2);
+    await nav.getByRole("button", { name: "Events", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Events", exact: true }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: test.info().outputPath("sidebar-compact.png"),
+      fullPage: true,
+    });
+    await toggle.press("Enter");
+    await expect(
+      page.getByRole("button", { name: "Collapse sidebar" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      nav.getByRole("button", { name: "Events", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
   } finally {
     await publisher.dispose();
   }
+});
+
+test("long organization names truncate and switching organizations works in both sidebar widths", async ({
+  page,
+}) => {
+  const client = page.context().request;
+  await account(client);
+  const names = [
+    "Delivery operations and customer integrations across all environments",
+    "Billing workspace",
+  ];
+  for (const name of names) {
+    expect(
+      (
+        await client.post("/v1/organizations", { headers, data: { name } })
+      ).status(),
+    ).toBe(201);
+  }
+  await page.goto("/");
+  const selector = page.getByRole("combobox", { name: "Organization" });
+  await selector.click();
+  await page.getByRole("option", { name: names[0] }).click();
+  const label = page.locator(".org-name");
+  await expect(label).toHaveText(names[0]);
+  await expect(label).toHaveCSS("text-overflow", "ellipsis");
+  expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  const orgCard = page.locator(".org-card");
+  const hint = () =>
+    orgCard.evaluate((el) => getComputedStyle(el, "::after").display);
+  await selector.hover();
+  await expect.poll(hint).toBe("block");
+  await expect(orgCard).toHaveCSS("border-top-width", "0px");
+  await page.keyboard.press("Escape");
+  await expect.poll(hint).toBe("none");
+  const selected = page.locator('#workspace-nav [aria-current="page"]');
+  await selector.click();
+  await expect(page.getByRole("option", { name: names[1] })).toBeVisible();
+  await expect.poll(hint).toBe("none");
+  await expect
+    .poll(() =>
+      selector.evaluate(
+        (el) => getComputedStyle(el, "::picker(select)").opacity,
+      ),
+    )
+    .toBe("1");
+  await page
+    .locator(".sidebar")
+    .screenshot({ path: test.info().outputPath("workspace-picker.png") });
+  await page.keyboard.press("Escape");
+  await expect(selector).toBeFocused();
+  await expect(selected).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(selected.locator(".nav-icon")).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await page.getByRole("button", { name: "Collapse sidebar" }).press("Enter");
+  await selector.click();
+  await page.getByRole("option", { name: names[1] }).click();
+  await expect(selector.locator("option:checked")).toHaveText(names[1]);
+  await expect(page.locator(".sidebar")).toHaveCSS("width", "52px");
+  await selector.hover();
+  await expect.poll(hint).toBe("block");
+  const logout = page.getByRole("button", { name: "Sign out" });
+  await logout.hover();
+  await expect(logout).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(logout.locator(".nav-icon")).not.toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await expect(selected).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(selected.locator(".nav-icon")).toHaveCSS(
+    "background-color",
+    "rgb(216, 191, 160)",
+  );
+  await page.getByRole("button", { name: "Expand sidebar" }).press("Enter");
+  await expect(label).toHaveText(names[1]);
 });
 
 test("members can inspect the dashboard but only owners can change subscriptions or run the lab", async ({

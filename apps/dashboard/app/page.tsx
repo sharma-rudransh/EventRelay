@@ -14,6 +14,7 @@ function Brand() {
   );
 }
 export default function Page() {
+  const [compact, setCompact] = useState(false);
   const [orgs, setOrgs] = useState<Org[] | null>(null),
     [org, setOrg] = useState(""),
     [screen, setScreen] = useState<
@@ -78,6 +79,8 @@ export default function Page() {
   if (screen === "console" && orgs?.length)
     return (
       <Workspace
+        compact={compact}
+        toggleCompact={() => setCompact((value) => !value)}
         key={org}
         org={orgs.find((o) => o.id === org)!}
         orgs={orgs}

@@ -5,6 +5,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  ChevronsUpDown,
   ChevronRight,
   CircleGauge,
   FlaskConical,
@@ -12,6 +13,8 @@ import {
   List,
   LogOut,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   Radio,
@@ -46,7 +49,17 @@ const sections = [
 ] as const;
 type Section = (typeof sections)[number][0];
 function Badge({ state }: { state: string }) {
-  return <span className={"badge " + state}>{state.replaceAll("_", " ")}</span>;
+  return (
+    <span className={"badge signal " + state}>
+      {state.replaceAll("_", " ")}
+    </span>
+  );
+}
+function attemptState(status: number | null, outcome: string | null) {
+  if (status === 429) return "retry_wait";
+  if (status !== null && status >= 200 && status < 300) return "delivered";
+  if (status !== null && status >= 400 && status < 600) return "failed";
+  return outcome === "abandoned" ? "failed" : (outcome ?? "processing");
 }
 function summary(e: EventRow) {
   return e.dead
@@ -58,12 +71,16 @@ function summary(e: EventRow) {
         : "no_deliveries";
 }
 export function Workspace({
+  compact,
+  toggleCompact,
   org,
   orgs,
   selectOrg,
   signout,
   resetSession,
 }: {
+  compact: boolean;
+  toggleCompact: () => void;
   org: Org;
   orgs: Org[];
   selectOrg: (id: string) => void;
@@ -77,9 +94,25 @@ export function Workspace({
     [offline, setOffline] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
+    [rateLimited, setRateLimited] = useState(false),
     [endpoint, setEndpoint] = useState(""),
     [scenario, setScenario] = useState("retry_once");
   const root = "/v1/organizations/" + org.id;
+  const [hintDismissed, dismissHint] = useState(false);
+  useEffect(() => {
+    function hideHint(e: KeyboardEvent) {
+      if (e.key === "Escape") dismissHint(true);
+    }
+    window.addEventListener("keydown", hideHint);
+    return () => window.removeEventListener("keydown", hideHint);
+  }, []);
+  const orgMark = org.name
+    .trim()
+    .split(/\s+/u)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0])
+    .join("")
+    .toUpperCase();
   const pendingRun = useRef<{
     endpoint: string;
     scenario: string;
@@ -148,6 +181,7 @@ export function Workspace({
       await fn();
       refresh((v) => v + 1);
     } catch (e) {
+      setRateLimited(e instanceof ApiError && e.status === 429);
       setError(message(e));
     } finally {
       setBusy(false);
@@ -238,7 +272,12 @@ export function Workspace({
                   {d.attempts.map((a) => (
                     <li key={a.number}>
                       <span>Attempt {a.number}</span>
-                      <b>
+                      <b
+                        className={
+                          "badge signal " +
+                          attemptState(a.http_status, a.outcome)
+                        }
+                      >
                         {a.http_status
                           ? "HTTP " + a.http_status
                           : (a.outcome ?? "Processing")}
@@ -312,49 +351,101 @@ export function Workspace({
     );
   }
   return (
-    <div className="shell">
+    <div className="shell" data-compact={compact}>
       <a className="skip" href="#main">
         Skip to content
       </a>
-      <aside>
-        <span className="brand">
-          <span className="brand-symbol">
-            <Waypoints size={22} />
+      <aside
+        className="sidebar"
+        data-hide-hint={hintDismissed || undefined}
+        onPointerOver={() => dismissHint(false)}
+        onFocus={() => dismissHint(false)}
+        onPointerDown={() => dismissHint(true)}
+      >
+        <div className="sidebar-head">
+          <span className="brand" aria-label="EventRelay">
+            <span className="brand-symbol">
+              <Waypoints size={22} />
+            </span>
+            <span className="sidebar-text">EventRelay</span>
           </span>
-          EventRelay
-        </span>
-        <nav aria-label="Workspace">
+          <button
+            className="rail-toggle"
+            aria-controls="workspace-nav"
+            aria-expanded={!compact}
+            aria-label={compact ? "Expand sidebar" : "Collapse sidebar"}
+            data-hint={compact ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={toggleCompact}
+          >
+            {compact ? (
+              <PanelLeftOpen size={17} />
+            ) : (
+              <PanelLeftClose size={17} />
+            )}
+          </button>
+        </div>
+        <div className="org-card" data-hint={org.name}>
+          <span className="org-mark" aria-hidden="true">
+            {orgMark}
+          </span>
+          <span className="org-name sidebar-text">{org.name}</span>
+          <ChevronsUpDown
+            className="org-arrows sidebar-text"
+            size={14}
+            aria-hidden="true"
+          />
+          <select
+            aria-label="Organization"
+            value={org.id}
+            onChange={(e) => selectOrg(e.target.value)}
+          >
+            {orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <nav id="workspace-nav" aria-label="Workspace">
           {sections.map(([name, Icon]) => (
             <button
               key={name}
+              aria-label={name}
+              data-hint={compact ? name : undefined}
               aria-current={view === name ? "page" : undefined}
               onClick={() => go(name)}
             >
-              <Icon size={18} />
-              {name}
+              <span className="nav-icon">
+                <Icon size={17} />
+              </span>
+              <span className="sidebar-text">{name}</span>
+              {view === name &&
+                data &&
+                (name === "Events" || name === "Endpoints") && (
+                  <span className="nav-count sidebar-text" aria-hidden="true">
+                    {name === "Events" ? events.length : eps.length}
+                  </span>
+                )}
             </button>
           ))}
         </nav>
-        <button className="logout" onClick={() => void act(signout)}>
-          <LogOut size={16} />
-          Sign out
+        <button
+          className="logout"
+          aria-label="Sign out"
+          data-hint={compact ? "Sign out" : undefined}
+          onClick={() => void act(signout)}
+        >
+          <span className="nav-icon">
+            <LogOut size={16} />
+          </span>
+          <span className="sidebar-text">Sign out</span>
         </button>
       </aside>
       <div className="body">
         <header>
           <span className="flexrow">
-            <Layers3 size={16} />
-            <select
-              aria-label="Organization"
-              value={org.id}
-              onChange={(e) => selectOrg(e.target.value)}
-            >
-              {orgs.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
+            <Layers3 size={16} /> Workspace <ChevronRight size={13} />
+            {view}
           </span>
           <span
             className={"connection " + (offline ? "off" : "")}
@@ -383,7 +474,12 @@ export function Workspace({
             </p>
           )}
           {error && (
-            <p role="alert" className="notice">
+            <p
+              role="alert"
+              className={
+                "notice signal " + (rateLimited ? "retry_wait" : "failed")
+              }
+            >
               {error}
             </p>
           )}
@@ -392,12 +488,12 @@ export function Workspace({
               <div className="metrics">
                 {(
                   [
-                    ["Delivered", totals.delivered, Check],
-                    ["In progress", totals.active, Activity],
-                    ["Dead letters", totals.dead, ArrowDownLeft],
+                    ["Delivered", totals.delivered, Check, "delivered"],
+                    ["In progress", totals.active, Activity, "in_progress"],
+                    ["Dead letters", totals.dead, ArrowDownLeft, "dead_letter"],
                   ] as const
-                ).map(([name, value, Icon]) => (
-                  <div className="metric" key={name}>
+                ).map(([name, value, Icon, state]) => (
+                  <div className={"metric " + state} key={name}>
                     <span>
                       <Icon size={16} />
                       {name}
@@ -423,7 +519,7 @@ export function Workspace({
                     >
                       <CartesianGrid
                         vertical={false}
-                        stroke="#e3e9e5"
+                        stroke="var(--line)"
                         strokeDasharray="3 4"
                       />
                       <XAxis
@@ -455,21 +551,21 @@ export function Workspace({
                         dataKey="delivered"
                         name="Delivered"
                         stackId="a"
-                        fill="#087965"
+                        fill="var(--success)"
                         isAnimationActive={false}
                       />
                       <Bar
                         dataKey="active"
                         name="In progress"
                         stackId="a"
-                        fill="#d69b33"
+                        fill="var(--retry)"
                         isAnimationActive={false}
                       />
                       <Bar
                         dataKey="dead"
                         name="Dead letters"
                         stackId="a"
-                        fill="#c65343"
+                        fill="var(--failure)"
                         isAnimationActive={false}
                       />
                     </BarChart>
@@ -558,13 +654,19 @@ export function Workspace({
                     </select>
                   </label>
                   <div className="route">
-                    <span>{scenario === "retry_once" ? "503" : "410"}</span>
+                    <span className="badge signal failed">
+                      {scenario === "retry_once" ? "503" : "410"}
+                    </span>
                     <ArrowUpRight size={16} />
-                    <b>
-                      {scenario === "retry_once"
-                        ? "Retry → 200"
-                        : "Dead letter"}
-                    </b>
+                    {scenario === "retry_once" ? (
+                      <>
+                        <b className="badge signal retry_wait">Retry</b>
+                        <ArrowUpRight size={16} />
+                        <b className="badge signal delivered">200</b>
+                      </>
+                    ) : (
+                      <b className="badge signal dead_letter">Dead letter</b>
+                    )}
                   </div>
                   <label>
                     Endpoint
