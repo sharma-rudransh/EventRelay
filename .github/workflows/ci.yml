@@ -28,7 +28,7 @@ jobs:
       - run: npm run format:check
       - run: npm run typecheck
       - run: npm test
-      - name: Verify PostgreSQL persistence
+      - name: Verify PostgreSQL persistence and end-to-end delivery
         env:
           PGHOST: 127.0.0.1
           PGPORT: "55432"
@@ -39,3 +39,6 @@ jobs:
           docker compose up --wait --wait-timeout 90 db
           npm run db:migrate
           npm run test:db
+          export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
+          docker compose --profile app up --build --wait --wait-timeout 90
+          node scripts/check-delivery.mjs

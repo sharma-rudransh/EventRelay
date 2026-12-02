@@ -14,6 +14,7 @@
     "format:check": "prettier --ignore-path .gitignore --check .",
     "start:api": "npm run start --workspace @eventrelay/api",
     "start:receiver": "npm run start --workspace @eventrelay/mock-receiver",
+    "start:worker": "node --env-file-if-exists=.env apps/worker/src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run apps",
     "db:migrate": "node --env-file-if-exists=.env packages/database/src/migrate-cli.ts",

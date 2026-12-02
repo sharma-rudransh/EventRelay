@@ -1,0 +1,15 @@
+**
+!package.json
+!package-lock.json
+!apps/
+!apps/*/
+!apps/*/package.json
+!apps/*/src/
+!apps/*/src/*.ts
+!packages/
+!packages/database/
+!packages/database/package.json
+!packages/database/src/
+!packages/database/src/*.ts
+!packages/database/migrations/
+!packages/database/migrations/*.sql

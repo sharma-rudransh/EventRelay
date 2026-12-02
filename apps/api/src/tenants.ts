@@ -1,10 +1,22 @@
-import { Router, json, type Request, type Response } from "express";
+import {
+  Router,
+  json,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from "express";
 import type { Pool } from "pg";
+import {
+  deliveryHistory,
+  publishEvent,
+  subscribeEndpoint,
+} from "../../../packages/database/src/ingestion.ts";
 import { findEvent } from "../../../packages/database/src/records.ts";
 import {
   addMember,
   createOrganization,
   issueKey,
+  type KeyScope,
   listOrganizations,
   lookupKey,
   revokeKey,
@@ -18,6 +30,20 @@ function label(value: unknown): string | undefined {
   if (trimmed.length > 0 && trimmed.length <= 128) return trimmed;
 }
 
+function validEventValue(value: unknown, depth = 0): boolean {
+  if (depth > 64) return false;
+  if (typeof value === "number")
+    return (
+      Number.isFinite(value) &&
+      (!Number.isInteger(value) || Number.isSafeInteger(value))
+    );
+  if (value && typeof value === "object")
+    return Object.values(value).every((child) =>
+      validEventValue(child, depth + 1),
+    );
+  return true;
+}
+
 export function tenantRoutes(
   db: Pool,
   sessionUser: (req: Request, res: Response) => Promise<string | null>,
@@ -28,22 +54,85 @@ export function tenantRoutes(
     next();
   });
 
-  router.get("/events/:id", async (req, res) => {
-    const token = /^Bearer (er_[A-Za-z0-9_-]{43})$/i.exec(
-      req.get("authorization") ?? "",
-    )?.[1];
-    const key = token ? await lookupKey(db, token) : null;
-    if (!key) {
-      res.status(401).json({ error: "invalid_api_key" });
-      return;
-    }
-    if (key.scope !== "events:read") {
-      res.status(403).json({ error: "insufficient_scope" });
-      return;
-    }
-    const event = uuid.test(req.params.id)
-      ? await findEvent(db, key.organization_id, req.params.id)
-      : null;
+  function requireKey(scope: KeyScope): RequestHandler {
+    return async (req, res, next) => {
+      const token = /^Bearer (er_[A-Za-z0-9_-]{43})$/i.exec(
+        req.get("authorization") ?? "",
+      )?.[1];
+      const key = token ? await lookupKey(db, token) : null;
+      if (!key) {
+        res.status(401).json({ error: "invalid_api_key" });
+        return;
+      }
+      if (key.scope !== scope) {
+        res.status(403).json({ error: "insufficient_scope" });
+        return;
+      }
+      res.locals.organizationId = key.organization_id;
+      next();
+    };
+  }
+
+  router.post(
+    "/events",
+    requireKey("events:publish"),
+    json({ limit: "64kb", inflate: false }),
+    async (req, res) => {
+      if (!req.is("application/json")) {
+        res.status(415).json({ error: "expected_json" });
+        return;
+      }
+      const key = req.get("Idempotency-Key");
+      const type = label(req.body?.type);
+      const data = req.body?.data;
+      if (
+        !key ||
+        !/^[A-Za-z0-9._:-]{1,128}$/.test(key) ||
+        !type ||
+        !data ||
+        typeof data !== "object" ||
+        Array.isArray(data) ||
+        !validEventValue(data)
+      ) {
+        res.status(400).json({ error: "invalid_event_request" });
+        return;
+      }
+      const result = await publishEvent(
+        db,
+        res.locals.organizationId,
+        key,
+        type,
+        data,
+      );
+      res
+        .status(result.status)
+        .json(
+          result.id ? { id: result.id } : { error: "idempotency_conflict" },
+        );
+    },
+  );
+
+  router.get(
+    "/events/:id/deliveries",
+    requireKey("events:read"),
+    async (req, res) => {
+      const history =
+        typeof req.params.id === "string" && uuid.test(req.params.id)
+          ? await deliveryHistory(db, res.locals.organizationId, req.params.id)
+          : null;
+      if (!history) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.json(history);
+    },
+  );
+
+  router.get("/events/:id", requireKey("events:read"), async (req, res) => {
+    const event =
+      typeof req.params.id === "string" && uuid.test(req.params.id)
+        ? await findEvent(db, res.locals.organizationId, req.params.id)
+        : null;
     if (!event) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -104,6 +193,24 @@ export function tenantRoutes(
       return;
     }
     res.status(201).json({ userId: member, role: "member" });
+  });
+  router.post("/organizations/:org/endpoints", async (req, res) => {
+    const type = label(req.body?.type);
+    if (!type || Object.keys(req.body).some((key) => key !== "type")) {
+      res.status(400).json({ error: "invalid_subscription" });
+      return;
+    }
+    const endpoint = await subscribeEndpoint(
+      db,
+      req.params.org,
+      res.locals.userId,
+      type,
+    );
+    if (!endpoint) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.status(201).json(endpoint);
   });
   router.post("/organizations/:org/keys", async (req, res) => {
     const name = label(req.body?.name);
