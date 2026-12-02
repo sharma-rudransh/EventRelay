@@ -27,10 +27,13 @@ export function createApp(database: Pool, baseURL: string, secret: string) {
   app.all("/api/auth/*splat", toNodeHandler(auth));
   app.use(
     "/v1",
-    tenantRoutes(database, async (req) => {
-      const session = await auth.api.getSession({
+    tenantRoutes(database, async (req, res) => {
+      const { headers, response: session } = await auth.api.getSession({
         headers: fromNodeHeaders(req.headers),
+        returnHeaders: true,
       });
+      for (const cookie of headers.getSetCookie())
+        res.append("Set-Cookie", cookie);
       return session?.user.id ?? null;
     }),
   );
