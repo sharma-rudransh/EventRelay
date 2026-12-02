@@ -44,6 +44,12 @@ The receiver expects an `application/json` object with a nonblank `type` of up t
 
 The worker claims one delivery at a time. A 2xx response marks it delivered. An HTTP or transport failure marks it failed. If the process exits mid-attempt, another worker can reclaim the delivery after 30 seconds. A receiver may see a duplicate if the first attempt reached it before the worker exited. The stable `X-EventRelay-Delivery-Id` header identifies repeats. Automatic retries of failed responses and replay are later milestones.
 
+### Run concurrent workers
+
+Use `docker compose --profile app up --build -d --scale worker=3` to start three worker processes on the same queue. For native development, run `npm run start:worker` in each of three terminals. Each process handles one delivery at a time, so three workers can make up to three simultaneous receiver requests. Workers skip rows locked by their peers.
+
+The database accepts a completion only for the current attempt while its lease is live. It checks the deadline after obtaining the row lock, including when the completion had to wait. If the lease expires, a peer can reclaim the delivery and history records the original attempt as abandoned.
+
 ## Verify
 
 ### Identity and tenant access
