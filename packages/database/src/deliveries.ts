@@ -1,9 +1,12 @@
 import type { Pool } from "pg";
 
+const maxAttempts = 3;
+
 export interface Claim {
   id: string;
   event_id: string;
   attempt_count: number;
+  cycle_attempt: number;
   url: string;
   type: string;
   data: Record<string, unknown>;
@@ -12,19 +15,26 @@ export interface Claim {
 export async function claimDelivery(db: Pool) {
   const result = await db.query<Claim>(
     `WITH candidate AS (
-       SELECT id FROM deliveries WHERE state IN ('pending','processing') AND available_at <= now()
+       SELECT id, attempt_count AS previous_number,
+         (state = 'processing' AND attempt_count - cycle_start >= $1) AS exhausted
+       FROM deliveries WHERE state IN ('pending','processing','retry_wait') AND available_at <= now()
        ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      ), claimed AS (
-       UPDATE deliveries d SET state = 'processing', available_at = clock_timestamp() + interval '30 seconds',
-         attempt_count = attempt_count + 1 FROM candidate c WHERE d.id = c.id RETURNING d.*
+       UPDATE deliveries d
+       SET state = CASE WHEN c.exhausted THEN 'dead_letter' ELSE 'processing' END,
+         available_at = clock_timestamp() + interval '30 seconds',
+         attempt_count = CASE WHEN c.exhausted THEN c.previous_number ELSE c.previous_number + 1 END
+       FROM candidate c WHERE d.id = c.id RETURNING d.*, c.previous_number
      ), abandoned AS (
        UPDATE delivery_attempts a SET finished_at = clock_timestamp(), outcome = 'abandoned'
-       FROM claimed c WHERE a.delivery_id = c.id AND a.number = c.attempt_count - 1 AND a.outcome IS NULL
+       FROM claimed c WHERE a.delivery_id = c.id AND a.number = c.previous_number AND a.outcome IS NULL
      ), started AS (
        INSERT INTO delivery_attempts (delivery_id, number, started_at)
-       SELECT id, attempt_count, clock_timestamp() FROM claimed
-     ) SELECT c.id, c.event_id, c.attempt_count, ep.url, e.type, e.data
-       FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id`,
+       SELECT id, attempt_count, clock_timestamp() FROM claimed WHERE state = 'processing'
+     ) SELECT c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt, ep.url, e.type, e.data
+       FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id
+       WHERE c.state = 'processing'`,
+    [maxAttempts],
   );
   return result.rows.at(0);
 }
@@ -33,21 +43,64 @@ export async function finishDelivery(
   db: Pool,
   claim: Claim,
   status: number | null,
+  blockedDestination = false,
 ) {
   const outcome =
     status !== null && status >= 200 && status < 300 ? "delivered" : "failed";
+  const transient =
+    !blockedDestination &&
+    (status === null ||
+      [408, 425, 429].includes(status) ||
+      (status >= 500 && status <= 599));
+  const retry = transient && claim.cycle_attempt < maxAttempts;
+  const state =
+    outcome === "delivered"
+      ? "delivered"
+      : retry
+        ? "retry_wait"
+        : "dead_letter";
+  // Equal jitter: 500–1000 ms after attempt one, 1000–2000 ms after attempt two.
+  const delayMs = retry
+    ? Math.round(500 * 2 ** (claim.cycle_attempt - 1) * (1 + Math.random()))
+    : 0;
   const result = await db.query(
     `WITH owned AS MATERIALIZED (
        SELECT id, available_at FROM deliveries
        WHERE id = $1 AND state = 'processing' AND attempt_count = $2 FOR UPDATE
      ), finished AS (
        -- Check the live deadline after acquiring ownership of the row lock.
-       UPDATE deliveries d SET state = $3 FROM owned
+       UPDATE deliveries d SET state = $3, available_at = clock_timestamp() + $5 * interval '1 millisecond' FROM owned
        WHERE d.id = owned.id AND owned.available_at > clock_timestamp()
        RETURNING d.id
-     ) UPDATE delivery_attempts a SET outcome = $3, finished_at = clock_timestamp(), http_status = $4
+     ) UPDATE delivery_attempts a SET outcome = $6, finished_at = clock_timestamp(), http_status = $4
        FROM finished f WHERE a.delivery_id = f.id AND a.number = $2`,
-    [claim.id, claim.attempt_count, outcome, status],
+    [claim.id, claim.attempt_count, state, status, delayMs, outcome],
   );
   return result.rowCount === 1;
+}
+
+export async function replayDelivery(
+  db: Pool,
+  org: string,
+  id: string,
+  user: string,
+) {
+  const result = await db.query<{ state: string }>(
+    `WITH owned AS MATERIALIZED (
+       SELECT d.id, d.state FROM deliveries d JOIN memberships m ON m.organization_id = d.organization_id
+       WHERE d.id = $1 AND d.organization_id = $2 AND m.user_id = $3 AND m.role = 'owner'
+       FOR UPDATE OF d
+     ), replayed AS (
+       UPDATE deliveries d SET state = 'pending', available_at = clock_timestamp(), cycle_start = d.attempt_count
+       FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter'
+       RETURNING d.id, d.attempt_count
+     ), audited AS (
+       INSERT INTO delivery_replays (delivery_id, after_attempt, requested_by)
+       SELECT id, attempt_count, $3 FROM replayed
+     ) SELECT state FROM owned`,
+    [id, org, user],
+  );
+  const delivery = result.rows.at(0);
+  if (!delivery) return 404;
+  return delivery.state === "dead_letter" ? 202 : 409;
 }

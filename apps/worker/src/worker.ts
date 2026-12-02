@@ -9,7 +9,8 @@ export async function deliverOne(db: Pool, receiver = mockEndpoint) {
   const claim = await claimDelivery(db);
   if (!claim) return false;
   let status: number | null = null;
-  if (claim.url === mockEndpoint) {
+  const blockedDestination = claim.url !== mockEndpoint;
+  if (!blockedDestination) {
     try {
       const response = await fetch(receiver, {
         method: "POST",
@@ -28,6 +29,6 @@ export async function deliverOne(db: Pool, receiver = mockEndpoint) {
       // Transport errors carry no HTTP status. Never persist the raw message or body.
     }
   }
-  await finishDelivery(db, claim, status);
+  await finishDelivery(db, claim, status, blockedDestination);
   return true;
 }

@@ -51,6 +51,10 @@ export async function deliveryHistory(db: Pool, org: string, event: string) {
   const result = await db.query<{ deliveries: unknown[] }>(
     `SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object(
         'id', d.id, 'endpointId', d.endpoint_id, 'state', d.state,
+        'nextAttemptAt', CASE WHEN d.state = 'retry_wait' THEN d.available_at END,
+        'replays', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+          'afterAttempt', r.after_attempt, 'requestedAt', r.requested_at) ORDER BY r.after_attempt)
+          FROM delivery_replays r WHERE r.delivery_id = d.id), '[]'::jsonb),
         'attempts', COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'number', a.number, 'startedAt', a.started_at, 'finishedAt', a.finished_at,
           'outcome', a.outcome, 'httpStatus', a.http_status) ORDER BY a.number)
