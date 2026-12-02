@@ -1,4 +1,4 @@
-import { Router, json, type Request } from "express";
+import { Router, json, type Request, type Response } from "express";
 import type { Pool } from "pg";
 import { findEvent } from "../../../packages/database/src/records.ts";
 import {
@@ -20,7 +20,7 @@ function label(value: unknown): string | undefined {
 
 export function tenantRoutes(
   db: Pool,
-  sessionUser: (req: Request) => Promise<string | null>,
+  sessionUser: (req: Request, res: Response) => Promise<string | null>,
 ) {
   const router = Router();
   router.use((_req, res, next) => {
@@ -52,7 +52,7 @@ export function tenantRoutes(
   });
 
   router.use("/organizations", async (req, res, next) => {
-    const user = await sessionUser(req);
+    const user = await sessionUser(req, res);
     if (!user) {
       res.status(401).json({ error: "session_required" });
       return;

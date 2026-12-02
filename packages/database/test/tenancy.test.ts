@@ -113,6 +113,23 @@ it("requires a session and an explicit same-origin request header for administra
     .expect(401);
 });
 
+it("forwards the session cookie on renewal through an organization route", async () => {
+  const { agent, id } = await register();
+  await pool.query(
+    `UPDATE session SET "expiresAt" = now() + interval '1 hour' WHERE "userId" = $1`,
+    [id],
+  );
+  const renewed = await agent.get("/v1/organizations").expect(200);
+  const cookies = renewed.get("Set-Cookie") ?? [];
+  expect(
+    cookies.some(
+      (value) => value.includes("session_token=") && value.includes("HttpOnly"),
+    ),
+  ).toBe(true);
+  const subsequent = await agent.get("/v1/organizations").expect(200);
+  expect(subsequent.get("Set-Cookie")).toBeUndefined();
+});
+
 it("rejects a cookie for a session whose server-side expiry has passed", async () => {
   const { agent, id } = await register();
   await agent.get("/v1/organizations").expect(200);
