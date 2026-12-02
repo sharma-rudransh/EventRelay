@@ -124,9 +124,12 @@ test("signed receiver fails, retries successfully, then the console catches up a
     fullPage: true,
   });
   await page.getByRole("button", { name: "Events", exact: true }).click();
-  const org = await page
-    .getByLabel("Organization", { exact: true })
-    .inputValue();
+  await expect(
+    page.getByRole("combobox", { name: "Organization" }),
+  ).toHaveCount(0);
+  const [{ id: org }] = await (
+    await context.request.get("/v1/organizations")
+  ).json();
   const path = "/v1/organizations/" + org;
   const publisher = await playwright.request.newContext({
     baseURL,
@@ -258,12 +261,41 @@ test("long organization names truncate and switching organizations works in both
     .screenshot({ path: test.info().outputPath("workspace-picker.png") });
   await page.keyboard.press("Escape");
   await expect(selector).toBeFocused();
+  const heading = page.getByRole("heading", { name: "Delivery overview" });
+  await heading.hover();
+  await selector.hover();
+  await expect.poll(hint).toBe("block");
+  await heading.hover();
+  await expect.poll(hint).toBe("none");
   await expect(selected).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(selected.locator(".nav-icon")).toHaveCSS(
     "background-color",
     "rgba(0, 0, 0, 0)",
   );
-  await page.getByRole("button", { name: "Collapse sidebar" }).press("Enter");
+  const staysInside = await page
+    .getByRole("button", { name: "Collapse sidebar" })
+    .evaluate(async (button: HTMLButtonElement) => {
+      const sidebar = button.closest("aside")!;
+      const mark = sidebar.querySelector(".brand-symbol")!;
+      button.click();
+      await Promise.resolve();
+      mark.getBoundingClientRect();
+      const transitions = document.getAnimations();
+      transitions.forEach((a) => a.pause());
+      try {
+        return [0, 40, 80, 120, 155, 190, 250].every((ms) => {
+          transitions.forEach((a) => {
+            a.currentTime = ms;
+          });
+          const rail = sidebar.getBoundingClientRect();
+          const icon = mark.getBoundingClientRect();
+          return icon.left >= rail.left && icon.right <= rail.right;
+        });
+      } finally {
+        transitions.forEach((a) => a.play());
+      }
+    });
+  expect(staysInside).toBe(true);
   await selector.click();
   await page.getByRole("option", { name: names[1] }).click();
   await expect(selector.locator("option:checked")).toHaveText(names[1]);
@@ -280,7 +312,7 @@ test("long organization names truncate and switching organizations works in both
   await expect(selected).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(selected.locator(".nav-icon")).toHaveCSS(
     "background-color",
-    "rgb(216, 191, 160)",
+    "rgb(202, 213, 222)",
   );
   await page.getByRole("button", { name: "Expand sidebar" }).press("Enter");
   await expect(label).toHaveText(names[1]);

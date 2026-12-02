@@ -99,9 +99,11 @@ export function Workspace({
     [scenario, setScenario] = useState("retry_once");
   const root = "/v1/organizations/" + org.id;
   const [hintDismissed, dismissHint] = useState(false);
+  const [keyboardHints, setKeyboardHints] = useState(false);
   useEffect(() => {
     function hideHint(e: KeyboardEvent) {
       if (e.key === "Escape") dismissHint(true);
+      else if (e.key === "Tab") setKeyboardHints(true);
     }
     window.addEventListener("keydown", hideHint);
     return () => window.removeEventListener("keydown", hideHint);
@@ -358,9 +360,17 @@ export function Workspace({
       <aside
         className="sidebar"
         data-hide-hint={hintDismissed || undefined}
-        onPointerOver={() => dismissHint(false)}
+        data-keyboard-hints={keyboardHints || undefined}
+        onPointerOver={() => {
+          setKeyboardHints(false);
+          dismissHint(false);
+        }}
+        onPointerLeave={() => setKeyboardHints(false)}
         onFocus={() => dismissHint(false)}
-        onPointerDown={() => dismissHint(true)}
+        onPointerDown={() => {
+          setKeyboardHints(false);
+          dismissHint(true);
+        }}
       >
         <div className="sidebar-head">
           <span className="brand" aria-label="EventRelay">
@@ -388,23 +398,33 @@ export function Workspace({
           <span className="org-mark" aria-hidden="true">
             {orgMark}
           </span>
-          <span className="org-name sidebar-text">{org.name}</span>
-          <ChevronsUpDown
-            className="org-arrows sidebar-text"
-            size={14}
-            aria-hidden="true"
-          />
-          <select
-            aria-label="Organization"
-            value={org.id}
-            onChange={(e) => selectOrg(e.target.value)}
+          <span
+            className={
+              compact && orgs.length === 1 ? "sr-only" : "org-name sidebar-text"
+            }
           >
-            {orgs.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
+            {org.name}
+          </span>
+          {orgs.length > 1 && (
+            <>
+              <ChevronsUpDown
+                className="org-arrows sidebar-text"
+                size={14}
+                aria-hidden="true"
+              />
+              <select
+                aria-label="Organization"
+                value={org.id}
+                onChange={(e) => selectOrg(e.target.value)}
+              >
+                {orgs.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
         </div>
         <nav id="workspace-nav" aria-label="Workspace">
           {sections.map(([name, Icon]) => (
