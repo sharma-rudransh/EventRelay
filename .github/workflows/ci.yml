@@ -30,6 +30,7 @@ jobs:
       - run: npm test
       - name: Verify PostgreSQL persistence and end-to-end delivery
         env:
+          COMPOSE_PROJECT_NAME: eventrelay-ci
           PGHOST: 127.0.0.1
           PGPORT: "55432"
           PGUSER: eventrelay
@@ -42,3 +43,4 @@ jobs:
           export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
           docker compose --profile app up --build --wait --wait-timeout 90
           node scripts/check-delivery.mjs
+          node scripts/check-delivery.mjs --check-worker-recovery

@@ -14,9 +14,21 @@ const receiver =
   process.env.EVENTRELAY_COMPOSE === "1"
     ? "http://receiver:4000/webhooks"
     : undefined;
+let retryDelayMs = 500;
 try {
   while (!stopping) {
-    if (!(await deliverOne(db, receiver))) await delay(500);
+    try {
+      const delivered = await deliverOne(db, receiver);
+      retryDelayMs = 500;
+      if (!delivered && !stopping) await delay(500);
+    } catch {
+      if (stopping) break;
+      console.warn(
+        `Database operation failed. Retrying in ${retryDelayMs} ms.`,
+      );
+      await delay(retryDelayMs);
+      retryDelayMs = Math.min(retryDelayMs * 2, 5000);
+    }
   }
 } finally {
   await db.end();
