@@ -1,0 +1,75 @@
+export type Org = { id: string; name: string; role: string };
+export type EventRow = {
+  id: string;
+  type: string;
+  created_at: string;
+  delivered: number;
+  dead: number;
+  active: number;
+  total: number;
+};
+export type Delivery = {
+  id: string;
+  endpoint: string;
+  state: string;
+  count: number;
+  attempts: {
+    number: number;
+    outcome: string | null;
+    http_status: number | null;
+    started_at: string;
+  }[];
+};
+export type Snapshot = {
+  events: EventRow[];
+  endpoints: { id: string; type: string; enabled: boolean }[];
+  detail: {
+    id: string;
+    type: string;
+    data: unknown;
+    deliveries: Delivery[];
+  } | null;
+};
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    cache: "no-store",
+    signal: signal ?? AbortSignal.timeout(10000),
+    headers:
+      method === "GET"
+        ? {}
+        : { "Content-Type": "application/json", "X-EventRelay-Request": "1" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new ApiError(
+      response.status,
+      result.message ??
+        String(result.error ?? response.statusText).replaceAll("_", " "),
+    );
+  }
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+export function message(error: unknown) {
+  return error instanceof Error ? error.message : "Request failed";
+}
+export const shortId = (id: string) => id.slice(0, 8);
+export const time = (value: string) =>
+  new Date(value).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });

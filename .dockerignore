@@ -13,3 +13,15 @@
 !packages/database/src/*.ts
 !packages/database/migrations/
 !packages/database/migrations/*.sql
+!packages/webhooks/
+!packages/webhooks/*.ts
+!apps/dashboard/app/
+!apps/dashboard/app/**
+!apps/dashboard/*.mjs
+!apps/dashboard/tsconfig.json
+**/node_modules
+**/.next
+**/out
+**/*.tsbuildinfo
+**/.env*
+**/test-results

@@ -1,0 +1,57 @@
+import type { Pool } from "pg";
+import { admissionTransaction, lockTenant } from "./admission.ts";
+
+export async function setEndpointEnabled(
+  db: Pool,
+  org: string,
+  owner: string,
+  id: string,
+  enabled: boolean,
+) {
+  return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
+    if (!(await lockTenant(tx, org, owner))) return false;
+    const result = await tx.query(
+      "UPDATE endpoints SET enabled=$3 WHERE organization_id=$1 AND id=$2",
+      [org, id, enabled],
+    );
+    return result.rowCount === 1;
+  });
+}
+
+// One snapshot across all panels. Limit both the event window and each attempt list.
+export async function dashboard(
+  db: Pool,
+  org: string,
+  user: string,
+  selected: string | null,
+) {
+  const result = await db.query(
+    `WITH member AS MATERIALIZED (
+      SELECT organization_id AS org FROM memberships WHERE organization_id=$1 AND user_id=$2
+    ), recent AS MATERIALIZED (
+      SELECT e.id,e.type,e.created_at FROM events e JOIN member ON e.organization_id=member.org
+      ORDER BY e.created_at DESC,e.id DESC LIMIT 24
+    ), activity AS (
+      SELECT r.*,count(d.id)::int AS total,
+        count(*) FILTER (WHERE d.state='delivered')::int AS delivered,
+        count(*) FILTER (WHERE d.state='dead_letter')::int AS dead,
+        count(*) FILTER (WHERE d.state IN ('pending','retry_wait','processing'))::int AS active
+      FROM recent r LEFT JOIN deliveries d ON d.event_id=r.id GROUP BY r.id,r.type,r.created_at
+    ), inspected AS (
+      SELECT e.* FROM events e JOIN member ON e.organization_id=member.org
+      WHERE e.id=COALESCE($3::uuid,(SELECT id FROM recent ORDER BY created_at DESC,id DESC LIMIT 1))
+    )
+    SELECT
+      COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY created_at DESC,id DESC) FROM activity a),'[]') AS events,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',event_type,'enabled',enabled) ORDER BY created_at,id)
+        FROM endpoints WHERE organization_id=member.org AND event_type IS NOT NULL),'[]') AS endpoints,
+      (SELECT jsonb_build_object('id',i.id,'type',i.type,'data',i.data,'deliveries',COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('id',d.id,'state',d.state,'endpoint',d.endpoint_id,'count',d.attempt_count,
+          'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
+            (SELECT number,outcome,http_status,started_at FROM delivery_attempts WHERE delivery_id=d.id ORDER BY number DESC LIMIT 6) a),'[]'))
+          ORDER BY d.id) FROM deliveries d WHERE d.event_id=i.id),'[]')) FROM inspected i) AS detail
+    FROM member`,
+    [org, user, selected],
+  );
+  return result.rows.at(0);
+}

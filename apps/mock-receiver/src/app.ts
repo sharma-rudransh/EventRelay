@@ -5,6 +5,12 @@ import { verifySignature } from "../../../packages/webhooks/signatures.ts";
 const eventSchema = z.object({
   type: z.string().trim().min(1).max(128),
   data: z.record(z.string(), z.unknown()),
+  lab: z
+    .object({
+      scenario: z.enum(["retry_once", "reject"]),
+      attempt: z.number().int().positive(),
+    })
+    .optional(),
 });
 
 export function createReceiver(key: Buffer) {
@@ -48,6 +54,16 @@ export function createReceiver(key: Buffer) {
       const event = eventSchema.safeParse(envelope);
       if (!event.success) {
         res.status(400).json({ error: "invalid_event" });
+        return;
+      }
+      const lab = event.data.lab;
+      if (
+        lab?.scenario === "reject" ||
+        (lab?.scenario === "retry_once" && lab.attempt === 1)
+      ) {
+        res
+          .status(lab.scenario === "reject" ? 410 : 503)
+          .json({ error: "lab_failure" });
         return;
       }
       res.status(200).json({ received: true, type: event.data.type });

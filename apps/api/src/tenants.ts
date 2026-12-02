@@ -6,6 +6,10 @@ import {
   type Response,
 } from "express";
 import type { Pool } from "pg";
+import {
+  dashboard,
+  setEndpointEnabled,
+} from "../../../packages/database/src/dashboard.ts";
 import { replayDelivery } from "../../../packages/database/src/deliveries.ts";
 import {
   deliveryHistory,
@@ -252,6 +256,80 @@ export function tenantRoutes(
     res.status(status).json({
       error: status === 404 ? "not_found" : "replay_state_conflict",
     });
+  });
+  router.get("/organizations/:org/dashboard", async (req, res) => {
+    const selected = req.query.event;
+    if (
+      selected !== undefined &&
+      (typeof selected !== "string" || !uuid.test(selected))
+    ) {
+      res.status(400).json({ error: "invalid_event" });
+      return;
+    }
+    const snapshot = await dashboard(
+      db,
+      req.params.org,
+      res.locals.userId,
+      selected ?? null,
+    );
+    if (!snapshot) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json(snapshot);
+  });
+  router.patch("/organizations/:org/endpoints/:id", async (req, res) => {
+    if (typeof req.body?.enabled !== "boolean") {
+      res.status(400).json({ error: "invalid_subscription" });
+      return;
+    }
+    const updated =
+      uuid.test(req.params.id) &&
+      (await setEndpointEnabled(
+        db,
+        req.params.org,
+        res.locals.userId,
+        req.params.id,
+        req.body.enabled,
+      ));
+    if (!updated) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.sendStatus(204);
+  });
+  router.post("/organizations/:org/lab", async (req, res) => {
+    const { endpoint, scenario, requestId } = req.body ?? {};
+    if (
+      typeof endpoint !== "string" ||
+      !uuid.test(endpoint) ||
+      typeof requestId !== "string" ||
+      !uuid.test(requestId) ||
+      !["retry_once", "reject"].includes(scenario)
+    ) {
+      res.status(400).json({ error: "invalid_lab_request" });
+      return;
+    }
+    const result = await publishEvent(
+      db,
+      req.params.org,
+      "lab/" + requestId,
+      "lab." + scenario,
+      { endpoint, scenario },
+      { owner: res.locals.userId, endpoint, scenario },
+    );
+    if (result.status === 429)
+      res.set(
+        "Retry-After",
+        result.error === "publish_rate_limited" ? "60" : "1",
+      );
+    res
+      .status(result.status)
+      .json(
+        result.id
+          ? { id: result.id }
+          : { error: result.error ?? "idempotency_conflict" },
+      );
   });
   router.post("/organizations/:org/keys", async (req, res) => {
     const name = label(req.body?.name);
