@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createPool } from "../../../packages/database/src/pool.ts";
-import { deliverOne } from "./worker.ts";
+import { SigningNotReady, verifiedWorker } from "./worker.ts";
 import { signingKey } from "../../../packages/webhooks/signatures.ts";
 
 const key = signingKey();
@@ -17,16 +17,19 @@ const receiver =
     ? "http://receiver:4000/webhooks"
     : undefined;
 let retryDelayMs = 500;
+const poll = verifiedWorker(db, receiver, key);
 try {
   while (!stopping) {
     try {
-      const delivered = await deliverOne(db, receiver, key);
+      const delivered = await poll();
       retryDelayMs = 500;
       if (!delivered && !stopping) await delay(500);
-    } catch {
+    } catch (error) {
       if (stopping) break;
       console.warn(
-        `Database operation failed. Retrying in ${retryDelayMs} ms.`,
+        error instanceof SigningNotReady
+          ? `Receiver signing check failed; claims paused. Retrying in ${retryDelayMs} ms.`
+          : `Database operation failed. Retrying in ${retryDelayMs} ms.`,
       );
       await delay(retryDelayMs);
       retryDelayMs = Math.min(retryDelayMs * 2, 5000);

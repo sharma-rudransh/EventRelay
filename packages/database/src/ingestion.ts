@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import {
   admissionTransaction,
   fitsQueue,
@@ -8,13 +8,22 @@ import {
 
 export const mockEndpoint = "http://127.0.0.1:4000/webhooks";
 
+type PublishResult =
+  | { status: 200 | 202; id: string; error?: never }
+  | { status: 409; id?: never; error?: never }
+  | {
+      status: 429;
+      id?: never;
+      error: "publish_rate_limited" | "delivery_queue_full";
+    };
+
 export async function subscribeEndpoint(
   db: Pool,
   org: string,
   owner: string,
   type: string,
 ) {
-  return admissionTransaction(db, async (tx) => {
+  return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return;
     const endpoints = await tx.query(
       "SELECT 1 FROM endpoints WHERE organization_id=$1 LIMIT $2",
@@ -38,11 +47,12 @@ export async function publishEvent(
   key: string,
   type: string,
   data: Record<string, unknown>,
-) {
+): Promise<PublishResult> {
   const args = [org, key, type, JSON.stringify(data)];
-  return admissionTransaction(db, async (tx) => {
-    await lockTenant(tx, org);
-    const prior = await tx.query<{ id: string; matches: boolean }>(
+  async function settled(
+    connection: Pool | PoolClient,
+  ): Promise<PublishResult | undefined> {
+    const prior = await connection.query<{ id: string; matches: boolean }>(
       `SELECT id, type=$3 AND data=$4::jsonb AS matches FROM events WHERE organization_id=$1 AND idempotency_key=$2`,
       args,
     );
@@ -50,6 +60,13 @@ export async function publishEvent(
       return prior.rows[0].matches
         ? { status: 200, id: prior.rows[0].id }
         : { status: 409 };
+  }
+  const existing = await settled(db);
+  if (existing) return existing;
+  return admissionTransaction<PublishResult>(db, org, async (tx) => {
+    await lockTenant(tx, org);
+    const winner = await settled(tx);
+    if (winner) return winner;
     const recent = await tx.query(
       "SELECT 1 FROM events WHERE organization_id=$1 AND created_at > statement_timestamp() - interval '1 minute' LIMIT $2",
       [org, tenantLimits.eventsPerMinute],

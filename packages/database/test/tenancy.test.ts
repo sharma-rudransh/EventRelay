@@ -332,6 +332,44 @@ it("returns backpressure across a tenant's keys and admits a new event when the 
   await send(denied).expect(202);
 });
 
+it("serves settled publishes and returns retry guidance for a busy organization", async () => {
+  const org = await newOrg(owner);
+  const token = await client(owner)
+    .post(`/v1/organizations/${org}/keys`)
+    .set(header)
+    .send({ name: "publisher", scope: "events:publish" })
+    .expect(201);
+  const send = (key: string) =>
+    request(app)
+      .post("/v1/events")
+      .set("Authorization", "Bearer " + token.body.token)
+      .set("Idempotency-Key", key)
+      .send({ type: "busy", data: {} });
+  const first = await send("settled").expect(202);
+  const holder = await pool.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query(
+      "SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE",
+      [org],
+    );
+    await send("settled").expect(200, first.body);
+    await send("new")
+      .timeout(2000)
+      .expect("Retry-After", "1")
+      .expect(429, { error: "admission_busy" });
+    await client(outsider)
+      .post(`/v1/organizations/${org}/endpoints`)
+      .set(header)
+      .send({ type: "busy" })
+      .expect(404);
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
+  await send("new").expect(202);
+});
+
 it("allows only one subscription into the final slot without exposing the limit to other tenants", async () => {
   const org = await newOrg(owner);
   await pool.query(
