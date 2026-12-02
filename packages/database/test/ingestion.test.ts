@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -7,7 +7,9 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
+import request from "supertest";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { createApp } from "../../../apps/api/src/app.ts";
 import { app as receiver } from "../../../apps/mock-receiver/src/app.ts";
 import { deliverOne } from "../../../apps/worker/src/worker.ts";
 import { claimDelivery, finishDelivery } from "../src/deliveries.ts";
@@ -34,7 +36,9 @@ beforeAll(async () => {
   );
 });
 beforeEach(async () => {
-  await db.query("TRUNCATE events, endpoints, deliveries, delivery_attempts");
+  await db.query(
+    "TRUNCATE events, endpoints, deliveries, delivery_attempts, delivery_replays",
+  );
 });
 afterAll(async () => {
   await db.end();
@@ -234,7 +238,7 @@ it("records a receiver error and leaves it available in delivery history", async
       (await deliveryHistory(db, org, event.id!))?.deliveries,
     ).toMatchObject([
       {
-        state: "failed",
+        state: "dead_letter",
         attempts: [{ outcome: "failed", httpStatus: 404 }],
       },
     ]);
@@ -334,3 +338,238 @@ it("skips a locked delivery and claims other ready work", async () => {
   }
   expect((await claimDelivery(db))?.event_id).toBe(first.id);
 });
+
+it("retries a lost response after its scheduled time and preserves the receiver's deduplication key", async () => {
+  await subscribe();
+  const event = await publish("lost-response");
+  const ids: string[] = [];
+  const server = createServer(async (req, res) => {
+    for await (const _chunk of req) {
+      /* Receive the complete event before losing the response. */
+    }
+    ids.push(String(req.headers["x-eventrelay-delivery-id"]));
+    if (ids.length === 1) req.socket.destroy();
+    else if (ids.length === 2) res.writeHead(503).end();
+    else res.writeHead(204).end();
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    expect(await deliverOne(db, url)).toBe(true);
+    expect(
+      (await deliveryHistory(db, org, event.id!))?.deliveries,
+    ).toMatchObject([
+      {
+        state: "retry_wait",
+        nextAttemptAt: expect.any(String),
+        attempts: [{ number: 1, outcome: "failed", httpStatus: null }],
+      },
+    ]);
+    expect(await deliverOne(db, url)).toBe(false);
+    await expect
+      .poll(() => deliverOne(db, url), { timeout: 4000, interval: 50 })
+      .toBe(true);
+    await expect
+      .poll(() => deliverOne(db, url), { timeout: 5000, interval: 50 })
+      .toBe(true);
+    expect(ids).toEqual([expect.any(String), ids[0], ids[0]]);
+    expect(
+      (await deliveryHistory(db, org, event.id!))?.deliveries,
+    ).toMatchObject([
+      {
+        id: ids[0],
+        state: "delivered",
+        nextAttemptAt: null,
+        attempts: [
+          { number: 1, outcome: "failed" },
+          { number: 2, outcome: "failed", httpStatus: 503 },
+          { number: 3, outcome: "delivered", httpStatus: 204 },
+        ],
+      },
+    ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 10000);
+
+it("enforces the HTTP deadline and schedules a retry for a silent receiver", async () => {
+  await subscribe();
+  const event = await publish("deadline");
+  const server = createServer((req) => req.resume()).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const url = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    expect(await deliverOne(db, url)).toBe(true);
+    expect(
+      (await deliveryHistory(db, org, event.id!))?.deliveries,
+    ).toMatchObject([
+      {
+        state: "retry_wait",
+        attempts: [{ outcome: "failed", httpStatus: null }],
+      },
+    ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 10000);
+
+it("dead-letters the third expired lease and rejects its late completion", async () => {
+  await subscribe();
+  const event = await publish("abandon-budget");
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const claim = (await claimDelivery(db))!;
+    expect(claim.cycle_attempt).toBe(attempt);
+    await db.query("UPDATE deliveries SET available_at = now() WHERE id = $1", [
+      claim.id,
+    ]);
+    expect(await finishDelivery(db, claim, 200)).toBe(false);
+  }
+  expect(await claimDelivery(db)).toBeUndefined();
+  expect((await deliveryHistory(db, org, event.id!))?.deliveries).toMatchObject(
+    [
+      {
+        state: "dead_letter",
+        attempts: [1, 2, 3].map((number) => ({ number, outcome: "abandoned" })),
+      },
+    ],
+  );
+});
+
+it.each([301, 400, 401, 410])(
+  "dead-letters HTTP %i immediately",
+  async (status) => {
+    await subscribe();
+    const event = await publish("permanent");
+    await finishDelivery(db, (await claimDelivery(db))!, status);
+    expect(await claimDelivery(db)).toBeUndefined();
+    expect(
+      (await deliveryHistory(db, org, event.id!))?.deliveries,
+    ).toMatchObject([
+      {
+        state: "dead_letter",
+        attempts: [{ number: 1, outcome: "failed", httpStatus: status }],
+      },
+    ]);
+  },
+);
+
+it("exhausts retries, restricts replay to the owning tenant's owner, and preserves the audit trail", async () => {
+  const origin = "http://127.0.0.1:3000";
+  const app = createApp(db, origin, randomBytes(32).toString("hex"));
+  async function register() {
+    const agent = request.agent(app);
+    const signup = await agent
+      .post("/api/auth/sign-up/email")
+      .set("Origin", origin)
+      .send({
+        email: randomUUID() + "@example.test",
+        password: randomBytes(24).toString("hex"),
+        name: "Test",
+      })
+      .expect(200);
+    return { agent, id: signup.body.user.id as string };
+  }
+  const owner = await register();
+  const member = await register();
+  const outsider = await register();
+  await db.query(
+    "INSERT INTO memberships (organization_id,user_id,role) VALUES ($1,$3,'owner'),($1,$4,'member'),($2,$5,'owner')",
+    [org, other, owner.id, member.id, outsider.id],
+  );
+  const header = { "X-EventRelay-Request": "1" };
+  await subscribe();
+  const event = await publish("replay-budget");
+  const first = (await claimDelivery(db))!;
+  const path = `/v1/organizations/${org}/deliveries/${first.id}/replay`;
+  await owner.agent.post(path).set(header).expect(409);
+  for (const [i, status] of [429, 503, 408].entries()) {
+    const claim = i === 0 ? first : (await claimDelivery(db))!;
+    expect(await finishDelivery(db, claim, status)).toBe(true);
+    if (i < 2) {
+      const timing = await db.query(
+        `SELECT EXTRACT(EPOCH FROM (available_at - finished_at))::float8 AS seconds
+        FROM deliveries JOIN delivery_attempts ON delivery_id = id WHERE id=$1 AND number=$2 AND state='retry_wait'`,
+        [first.id, i + 1],
+      );
+      expect(timing.rows[0].seconds).toBeGreaterThanOrEqual(
+        0.5 * (i + 1) - 0.05,
+      );
+      expect(timing.rows[0].seconds).toBeLessThanOrEqual(i + 1);
+      await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+        first.id,
+      ]);
+    }
+  }
+  expect(await claimDelivery(db)).toBeUndefined();
+  const history = async () =>
+    (await deliveryHistory(db, org, event.id!))!.deliveries[0];
+  const before = await history();
+  expect(before).toMatchObject({
+    state: "dead_letter",
+    replays: [],
+    attempts: [429, 503, 408].map((httpStatus, i) => ({
+      number: i + 1,
+      outcome: "failed",
+      httpStatus,
+    })),
+  });
+  const key = await owner.agent
+    .post(`/v1/organizations/${org}/keys`)
+    .set(header)
+    .send({ name: "reader", scope: "events:read" })
+    .expect(201);
+  await request(app).post(path).set(header).expect(401);
+  await request(app)
+    .post(path)
+    .set(header)
+    .set("Authorization", "Bearer " + key.body.token)
+    .expect(401);
+  await owner.agent.post(path).expect(403);
+  await member.agent.post(path).set(header).expect(404);
+  await outsider.agent.post(path).set(header).expect(404);
+  await outsider.agent.post(path.replace(org, other)).set(header).expect(404);
+  expect(await history()).toEqual(before);
+  const responses = await Promise.all([
+    owner.agent.post(path).set(header),
+    owner.agent.post(path).set(header),
+  ]);
+  expect(responses.map((r) => r.status).sort()).toEqual([202, 409]);
+  const next = (await claimDelivery(db))!;
+  expect(next).toMatchObject({
+    id: first.id,
+    attempt_count: 4,
+    cycle_attempt: 1,
+  });
+  expect(await finishDelivery(db, first, 204)).toBe(false);
+  await finishDelivery(db, next, 425);
+  await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+    first.id,
+  ]);
+  expect(await finishDelivery(db, (await claimDelivery(db))!, 204)).toBe(true);
+  await owner.agent.post(path).set(header).expect(409);
+  const result = await request(app)
+    .get(`/v1/events/${event.id}/deliveries`)
+    .set("Authorization", "Bearer " + key.body.token)
+    .expect(200);
+  expect(result.body.deliveries).toMatchObject([
+    {
+      id: first.id,
+      state: "delivered",
+      replays: [{ afterAttempt: 3, requestedAt: expect.any(String) }],
+      attempts: [429, 503, 408, 425, 204].map((httpStatus, i) => ({
+        number: i + 1,
+        httpStatus,
+      })),
+    },
+  ]);
+  expect(
+    (
+      await db.query(
+        "SELECT requested_by FROM delivery_replays WHERE delivery_id=$1",
+        [first.id],
+      )
+    ).rows,
+  ).toEqual([{ requested_by: owner.id }]);
+}, 15000);

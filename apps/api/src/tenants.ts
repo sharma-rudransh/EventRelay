@@ -6,6 +6,7 @@ import {
   type Response,
 } from "express";
 import type { Pool } from "pg";
+import { replayDelivery } from "../../../packages/database/src/deliveries.ts";
 import {
   deliveryHistory,
   publishEvent,
@@ -211,6 +212,19 @@ export function tenantRoutes(
       return;
     }
     res.status(201).json(endpoint);
+  });
+  router.post("/organizations/:org/deliveries/:id/replay", async (req, res) => {
+    const { org, id } = req.params;
+    const status = uuid.test(id)
+      ? await replayDelivery(db, org, id, res.locals.userId)
+      : 404;
+    if (status === 202) {
+      res.status(202).json({ id });
+      return;
+    }
+    res.status(status).json({
+      error: status === 404 ? "not_found" : "delivery_not_dead_lettered",
+    });
   });
   router.post("/organizations/:org/keys", async (req, res) => {
     const name = label(req.body?.name);

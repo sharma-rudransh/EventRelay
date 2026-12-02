@@ -42,7 +42,15 @@ The receiver expects an `application/json` object with a nonblank `type` of up t
 3. A `202` response contains the event ID after the event and its matching deliveries commit together. An event with zero subscriptions is still accepted. Reusing the key within the organization with the same type and JSON data returns `200` and the original ID. Changed content returns `409`. The API accepts up to 64 KiB of uncompressed JSON, with at most 64 levels below the data object. Send large integer identifiers as strings to preserve their digits.
 4. Use an `events:read` bearer key from the same organization on `GET /v1/events/:id/deliveries` to see each delivery, its state, and its attempts with timestamps, outcome and HTTP status.
 
-The worker claims one delivery at a time. A 2xx response marks it delivered. An HTTP or transport failure marks it failed. If the process exits mid-attempt, another worker can reclaim the delivery after 30 seconds. A receiver may see a duplicate if the first attempt reached it before the worker exited. The stable `X-EventRelay-Delivery-Id` header identifies repeats. Automatic retries of failed responses and replay are later milestones.
+### Retries and dead letters
+
+The worker gives the receiver five seconds to respond. A 2xx response completes the delivery. A transport error, timeout, HTTP 408, 425, 429 or 5xx is retryable. PostgreSQL stores the next eligible time, and the delivery history shows it as `nextAttemptAt`. The delay is randomized between 0.5 and 1 second after the first attempt and between 1 and 2 seconds after the second. A worker can pick up a due retry after a restart.
+
+Each delivery gets up to three attempts. An expired worker lease counts toward that limit. When the budget runs out, the delivery enters `dead_letter`. Other HTTP responses, including redirects, and disallowed destinations go directly to `dead_letter`. Existing failed deliveries become dead letters when the migration runs.
+
+An organization owner can send `POST /v1/organizations/:org/deliveries/:id/replay` with their session cookie and `X-EventRelay-Request: 1`. A `202` response means the dead letter has been queued with a fresh attempt budget. A visible delivery in any other state returns `409`. Members and owners of other organizations receive `404`. Replay keeps the same event and delivery IDs, continues the attempt numbering and records the replay in delivery history.
+
+If the receiver processes a webhook and its response is lost, EventRelay may send it again. Receivers that need to apply a change only once should deduplicate by the stable `X-EventRelay-Delivery-Id` across retries and manual replays.
 
 ### Run concurrent workers
 
