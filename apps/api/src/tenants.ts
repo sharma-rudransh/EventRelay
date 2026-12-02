@@ -105,10 +105,17 @@ export function tenantRoutes(
         type,
         data,
       );
+      if (result.status === 429)
+        res.set(
+          "Retry-After",
+          result.error === "publish_rate_limited" ? "60" : "1",
+        );
       res
         .status(result.status)
         .json(
-          result.id ? { id: result.id } : { error: "idempotency_conflict" },
+          result.id
+            ? { id: result.id }
+            : { error: result.error ?? "idempotency_conflict" },
         );
     },
   );
@@ -207,6 +214,10 @@ export function tenantRoutes(
       res.locals.userId,
       type,
     );
+    if (endpoint === "limit") {
+      res.status(409).json({ error: "subscription_limit" });
+      return;
+    }
     if (!endpoint) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -220,6 +231,13 @@ export function tenantRoutes(
       : 404;
     if (status === 202) {
       res.status(202).json({ id });
+      return;
+    }
+    if (status === 429) {
+      res
+        .set("Retry-After", "1")
+        .status(429)
+        .json({ error: "delivery_queue_full" });
       return;
     }
     res.status(status).json({

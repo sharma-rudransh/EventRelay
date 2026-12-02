@@ -10,7 +10,7 @@ import { Pool } from "pg";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createApp } from "../../../apps/api/src/app.ts";
-import { app as receiver } from "../../../apps/mock-receiver/src/app.ts";
+import { createReceiver } from "../../../apps/mock-receiver/src/app.ts";
 import { deliverOne } from "../../../apps/worker/src/worker.ts";
 import { claimDelivery, finishDelivery } from "../src/deliveries.ts";
 import {
@@ -27,7 +27,10 @@ const options = "-c search_path=" + schema;
 const db = new Pool({ options, max: 5, connectionTimeoutMillis: 5000 });
 const org = randomUUID();
 const other = randomUUID();
+const key = randomBytes(32);
+const receiver = createReceiver(key);
 beforeAll(async () => {
+  process.env.WEBHOOK_SIGNING_KEY = key.toString("hex");
   await admin.query("CREATE SCHEMA " + schema);
   await migrate(db);
   await db.query(
@@ -61,6 +64,62 @@ function publish(key: string, tenant = org) {
     paid: true,
   });
 }
+
+it("limits concurrent fan-out per tenant and admits a rejected publish after space is freed", async () => {
+  for (let i = 0; i < 16; i++) await subscribe();
+  await subscribe(other);
+  const results = await Promise.all(
+    Array.from({ length: 7 }, (_, i) => publish("burst-" + i)),
+  );
+  expect(results.map((r) => r.status).sort()).toEqual([
+    202, 202, 202, 202, 429, 429, 429,
+  ]);
+  const rejected = results.findIndex((r) => r.status === 429);
+  expect(
+    (await publish("burst-" + results.findIndex((r) => r.status === 202)))
+      .status,
+  ).toBe(200);
+  expect((await publish("unaffected", other)).status).toBe(202);
+  expect(
+    (
+      await db.query("SELECT id FROM deliveries WHERE organization_id=$1", [
+        org,
+      ])
+    ).rowCount,
+  ).toBe(64);
+  await db.query("UPDATE deliveries SET state='delivered' WHERE event_id=$1", [
+    results.find((r) => r.status === 202)!.id,
+  ]);
+  expect((await publish("burst-" + rejected)).status).toBe(202);
+});
+
+it("dead-letters an unapproved stored destination without sending a request", async () => {
+  await subscribe();
+  await db.query(
+    "UPDATE endpoints SET url='https://unapproved.invalid/webhooks'",
+  );
+  const event = await publish("blocked");
+  let hits = 0;
+  const server = createServer((_req, res) => {
+    hits++;
+    res.writeHead(204).end();
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    await deliverOne(
+      db,
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks`,
+    );
+    expect(hits).toBe(0);
+    expect(
+      (await deliveryHistory(db, org, event.id!))?.deliveries,
+    ).toMatchObject([
+      { state: "dead_letter", attempts: [{ httpStatus: null }] },
+    ]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 it("serializes concurrent replays and fans out only once to matching tenant subscriptions", async () => {
   await subscribe();
@@ -531,6 +590,21 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
   await outsider.agent.post(path).set(header).expect(404);
   await outsider.agent.post(path.replace(org, other)).set(header).expect(404);
   expect(await history()).toEqual(before);
+  // A manual replay must reserve a queue slot, just like a new publish.
+  for (let i = 1; i < 16; i++) await subscribe();
+  const backlog = await Promise.all(
+    Array.from({ length: 4 }, (_, i) => publish("fill-" + i)),
+  );
+  await owner.agent
+    .post(path)
+    .set(header)
+    .expect("Retry-After", "1")
+    .expect(429);
+  expect(await history()).toEqual(before);
+  await db.query(
+    "UPDATE deliveries SET state='delivered' WHERE event_id = ANY($1::uuid[])",
+    [backlog.map((r) => r.id)],
+  );
   const responses = await Promise.all([
     owner.agent.post(path).set(header),
     owner.agent.post(path).set(header),

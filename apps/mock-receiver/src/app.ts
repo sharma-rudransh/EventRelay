@@ -1,56 +1,74 @@
 import express, { type ErrorRequestHandler } from "express";
 import { z } from "zod";
+import { verifySignature } from "../../../packages/webhooks/signatures.ts";
 
 const eventSchema = z.object({
   type: z.string().trim().min(1).max(128),
   data: z.record(z.string(), z.unknown()),
 });
 
-export const app = express();
-app.disable("x-powered-by");
-app.get("/health", (_req, res) => {
-  res.json({ status: "ok" });
-});
+export function createReceiver(key: Buffer) {
+  const app = express();
+  app.disable("x-powered-by");
+  app.get("/health", (_req, res) => {
+    res.json({ status: "ok" });
+  });
 
-app.post(
-  "/webhooks",
-  (req, res, next) => {
-    if (!req.is("application/json")) {
-      res.status(415).json({ error: "expected_json" });
+  app.post(
+    "/webhooks",
+    (req, res, next) => {
+      if (!req.is("application/json")) {
+        res.status(415).json({ error: "expected_json" });
+        return;
+      }
+      next();
+    },
+    express.raw({ type: "application/json", limit: "64kb", inflate: false }),
+    (req, res) => {
+      if (
+        !Buffer.isBuffer(req.body) ||
+        !verifySignature(key, (name) => req.get(name), req.body)
+      ) {
+        res.status(401).json({ error: "invalid_signature" });
+        return;
+      }
+      let envelope: unknown;
+      try {
+        envelope = JSON.parse(req.body.toString("utf8"));
+      } catch {
+        res.status(400).json({ error: "invalid_request_body" });
+        return;
+      }
+      const event = eventSchema.safeParse(envelope);
+      if (!event.success) {
+        res.status(400).json({ error: "invalid_event" });
+        return;
+      }
+      res.status(200).json({ received: true, type: event.data.type });
+    },
+  );
+
+  // Parser errors can carry the raw body. Return only a fixed error code.
+  const handleBodyError: ErrorRequestHandler = (error, _req, res, next) => {
+    if (res.headersSent) {
+      next(error);
       return;
     }
-    next();
-  },
-  express.json({ limit: "64kb", strict: false }),
-  (req, res) => {
-    const event = eventSchema.safeParse(req.body);
-    if (!event.success) {
-      res.status(400).json({ error: "invalid_event" });
-      return;
+    switch (error.status) {
+      case 400:
+        res.status(400).json({ error: "invalid_request_body" });
+        return;
+      case 413:
+        res.status(413).json({ error: "payload_too_large" });
+        return;
+      case 415:
+        res.status(415).json({ error: "unsupported_encoding" });
+        return;
+      default:
+        res.status(500).json({ error: "internal_error" });
     }
-    res.status(200).json({ received: true, type: event.data.type });
-  },
-);
+  };
 
-// Parser errors can carry the raw body. Return only a fixed error code.
-const handleBodyError: ErrorRequestHandler = (error, _req, res, next) => {
-  if (res.headersSent) {
-    next(error);
-    return;
-  }
-  switch (error.status) {
-    case 400:
-      res.status(400).json({ error: "invalid_request_body" });
-      return;
-    case 413:
-      res.status(413).json({ error: "payload_too_large" });
-      return;
-    case 415:
-      res.status(415).json({ error: "unsupported_encoding" });
-      return;
-    default:
-      res.status(500).json({ error: "internal_error" });
-  }
-};
-
-app.use(handleBodyError);
+  app.use(handleBodyError);
+  return app;
+}

@@ -295,3 +295,55 @@ it("publishes through a scoped key and exposes delivery history only to the tena
     { endpointId: ep.body.id, state: "pending", attempts: [] },
   ]);
 });
+
+it("returns backpressure across a tenant's keys and admits a new event when the window clears", async () => {
+  const org = await newOrg(owner);
+  async function publisher() {
+    const key = await client(owner)
+      .post(`/v1/organizations/${org}/keys`)
+      .set(header)
+      .send({ name: "publisher", scope: "events:publish" })
+      .expect(201);
+    return "Bearer " + key.body.token;
+  }
+  const keys = await Promise.all([publisher(), publisher()]);
+  const send = (i: number) =>
+    request(app)
+      .post("/v1/events")
+      .set("Authorization", keys[i % 2])
+      .set("Idempotency-Key", String(i))
+      .send({ type: "burst", data: {} });
+  await pool.query(
+    "INSERT INTO events(organization_id,type,data) SELECT $1,'seed','{}' FROM generate_series(1,59)",
+    [org],
+  );
+  const results = await Promise.all(
+    Array.from({ length: 4 }, (_, i) => send(i)),
+  );
+  expect(results.map((r) => r.status).sort()).toEqual([202, 429, 429, 429]);
+  const denied = results.findIndex((r) => r.status === 429);
+  expect(results[denied].headers["retry-after"]).toBe("60");
+  expect(results[denied].body.error).toBe("publish_rate_limited");
+  await send(results.findIndex((r) => r.status === 202)).expect(200);
+  await pool.query(
+    "UPDATE events SET created_at=now()-interval '61 seconds' WHERE organization_id=$1 AND type='seed'",
+    [org],
+  );
+  await send(denied).expect(202);
+});
+
+it("allows only one subscription into the final slot without exposing the limit to other tenants", async () => {
+  const org = await newOrg(owner);
+  await pool.query(
+    "INSERT INTO endpoints(organization_id,url,event_type) SELECT $1,'http://127.0.0.1:4000/webhooks','seed' FROM generate_series(1,15)",
+    [org],
+  );
+  const add = (user: string) =>
+    client(user)
+      .post(`/v1/organizations/${org}/endpoints`)
+      .set(header)
+      .send({ type: "seed" });
+  const results = await Promise.all([add(owner), add(owner)]);
+  expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+  await add(outsider).expect(404);
+});
