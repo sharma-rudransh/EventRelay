@@ -11,5 +11,8 @@ export function createPool(): Pool {
     if (!process.env[key])
       throw new Error(`Set ${key} before connecting to PostgreSQL`);
   }
-  return new Pool({ max: 5, connectionTimeoutMillis: 5000 });
+  const pool = new Pool({ max: 5, connectionTimeoutMillis: 5000 });
+  // pg removes disconnected idle clients and emits an error outside any query.
+  pool.on("error", () => console.warn("Idle PostgreSQL connection lost"));
+  return pool;
 }

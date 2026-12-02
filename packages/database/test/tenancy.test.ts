@@ -62,6 +62,10 @@ afterAll(async () => {
       "DELETE FROM events WHERE organization_id = ANY($1::uuid[])",
       [organizations],
     );
+    await pool.query(
+      "DELETE FROM endpoints WHERE organization_id = ANY($1::uuid[])",
+      [organizations],
+    );
     await pool.query("DELETE FROM organizations WHERE id = ANY($1::uuid[])", [
       organizations,
     ]);
@@ -203,4 +207,91 @@ it("enforces key scope, organization isolation and immediate revocation", async 
     .expect(404);
   await client(owner).delete(`${path}/${read.body.id}`).set(header).expect(204);
   await client(null).get(`/v1/events/${event}`).set(auth).expect(401);
+});
+
+it("publishes through a scoped key and exposes delivery history only to the tenant's readers", async () => {
+  const org = await newOrg(owner);
+  const other = await newOrg(outsider);
+  const endpointPath = `/v1/organizations/${org}/endpoints`;
+  await client(outsider)
+    .post(endpointPath)
+    .set(header)
+    .send({ type: "invoice" })
+    .expect(404);
+  await client(owner)
+    .post(endpointPath)
+    .set(header)
+    .send({ type: "invoice", url: "https://example.test" })
+    .expect(400);
+  const ep = await client(owner)
+    .post(endpointPath)
+    .set(header)
+    .send({ type: "invoice" })
+    .expect(201);
+  async function credential(user: string, tenant: string, scope: string) {
+    const key = await client(user)
+      .post(`/v1/organizations/${tenant}/keys`)
+      .set(header)
+      .send({ name: "test", scope })
+      .expect(201);
+    return { Authorization: "Bearer " + key.body.token };
+  }
+  const publisher = await credential(owner, org, "events:publish");
+  const reader = await credential(owner, org, "events:read");
+  const foreign = await credential(outsider, other, "events:read");
+  const send = () => request(app).post("/v1/events");
+  const payload = { type: "invoice", data: { id: 23 } };
+  await send().send(payload).expect(401);
+  await send().set(reader).send(payload).expect(403);
+  await send().set(publisher).send(payload).expect(400);
+  await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .type("text")
+    .send("invoice")
+    .expect(415);
+  await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .send({ type: "invoice", data: { large: "x".repeat(65536) } })
+    .expect(413);
+  await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .type("json")
+    .send('{"type":"invoice","data":{"amount":1e400}}')
+    .expect(400);
+  await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .send({ type: "invoice", data: { text: "\u0000" } })
+    .expect(400);
+  await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .send({ type: "invoice", data: [] })
+    .expect(400);
+  const accepted = await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .send(payload)
+    .expect(202);
+  const replay = await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .send(payload)
+    .expect(200);
+  expect(replay.body).toEqual(accepted.body);
+  await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .send({ ...payload, data: { id: 24 } })
+    .expect(409);
+  const history = `/v1/events/${accepted.body.id}/deliveries`;
+  await request(app).get(history).set(publisher).expect(403);
+  await request(app).get(history).set(foreign).expect(404);
+  const response = await request(app).get(history).set(reader).expect(200);
+  expect(response.body.deliveries).toMatchObject([
+    { endpointId: ep.body.id, state: "pending", attempts: [] },
+  ]);
 });

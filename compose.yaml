@@ -1,3 +1,13 @@
+x-app: &app
+  image: eventrelay-app:local
+  pull_policy: never
+  profiles: [app]
+x-db-env: &db-env
+  PGHOST: db
+  PGPORT: "5432"
+  PGUSER: ${PGUSER:-eventrelay}
+  PGDATABASE: ${PGDATABASE:-eventrelay}
+  PGPASSWORD: ${PGPASSWORD:?Set PGPASSWORD in .env}
 services:
   db:
     image: postgres:18
@@ -14,6 +24,60 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  migrate:
+    <<: *app
+    build: .
+    command: ["node", "packages/database/src/migrate-cli.ts"]
+    environment: *db-env
+    depends_on:
+      db: { condition: service_healthy }
+  api:
+    <<: *app
+    command: ["node", "apps/api/src/server.ts"]
+    environment:
+      <<: *db-env
+      EVENTRELAY_COMPOSE: "1"
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:3000}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+    ports: ["127.0.0.1:${API_PORT:-3000}:3000"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+  receiver:
+    <<: *app
+    command: ["node", "apps/mock-receiver/src/server.ts"]
+    environment: { EVENTRELAY_COMPOSE: "1" }
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  worker:
+    <<: *app
+    command: ["node", "apps/worker/src/server.ts"]
+    environment:
+      <<: *db-env
+      EVENTRELAY_COMPOSE: "1"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      receiver: { condition: service_healthy }
 
 volumes:
   postgres-data:

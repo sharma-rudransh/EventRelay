@@ -42,8 +42,10 @@ export function createApp(database: Pool, baseURL: string, secret: string) {
       next(error);
       return;
     }
-    const status =
-      error.status === 413 ? 413 : error.status === 400 ? 400 : 500;
+    let status = 500;
+    if ([400, 413, 415].includes(error.status)) status = error.status;
+    // PostgreSQL rejects NUL characters and invalid Unicode in text or jsonb.
+    if (["22P05", "22021", "22P02"].includes(error.code)) status = 400;
     res
       .status(status)
       .json({ error: status === 500 ? "internal_error" : "invalid_request" });

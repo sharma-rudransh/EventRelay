@@ -7,6 +7,10 @@ const app = createApp(
   process.env.BETTER_AUTH_SECRET ?? "",
 );
 
-app.listen(3000, "127.0.0.1", () => {
-  console.log("EventRelay API listening on http://127.0.0.1:3000");
-});
+app.listen(
+  3000,
+  process.env.EVENTRELAY_COMPOSE === "1" ? "0.0.0.0" : "127.0.0.1",
+  () => {
+    console.log("EventRelay API listening on http://127.0.0.1:3000");
+  },
+);

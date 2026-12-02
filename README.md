@@ -1,6 +1,6 @@
 # EventRelay
 
-EventRelay is a webhook delivery platform in development. Its loopback API manages developer sessions, organization memberships and scoped API keys. A separate mock receiver acknowledges local webhook requests.
+EventRelay is a webhook delivery platform in development. Its API accepts tenant-scoped events into PostgreSQL. A worker delivers matching events to the controlled mock receiver and records each attempt.
 
 ## Run locally
 
@@ -12,7 +12,9 @@ npm.cmd ci
 
 For first-time setup, copy `.env.example` to `.env`. Set a private `PGPASSWORD` and generate a random signing secret with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Save that value as `BETTER_AUTH_SECRET` in the ignored root `.env` and keep it stable across restarts. Use the same origin as `BETTER_AUTH_URL` when calling the API.
 
-Run `docker compose up --wait db` and `npm.cmd run db:migrate` before starting the API. In one terminal run `npm.cmd run start:api`. In a second terminal run `npm.cmd run start:receiver`. Use `npm` in shells outside Windows and press Ctrl+C in each service terminal to stop it.
+To run the complete stack, use `docker compose --profile app up --build -d`. Compose migrates PostgreSQL before starting the API and worker. The receiver is reachable inside the Compose network. Use `docker compose --profile app stop` to stop the services.
+
+For native Node development, start only the database with `docker compose up --wait db`, then run `npm.cmd run db:migrate`. In separate terminals start `npm.cmd run start:api`, `npm.cmd run start:receiver` and `npm.cmd run start:worker`. Use `npm` outside Windows. The direct receiver example below uses this native setup.
 
 ## Exercise the services
 
@@ -31,7 +33,16 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4000/webhooks -ContentType 
 | Body over 64 KiB                       | 413                                                                 |
 | Unsupported content type or encoding   | 415                                                                 |
 
-The receiver expects an `application/json` object with a nonblank `type` of up to 128 characters and a `data` object. Its acknowledgement confirms receipt in memory. Durable ingestion, forwarding and delivery workers are future milestones.
+The receiver expects an `application/json` object with a nonblank `type` of up to 128 characters and a `data` object. Its acknowledgement confirms receipt in memory.
+
+## Publish and inspect an event
+
+1. As an organization owner, send `POST /v1/organizations/:org/endpoints` with the session cookie, `X-EventRelay-Request: 1` and `{"type":"order.created"}`. Each registration creates one subscription to the controlled receiver.
+2. Use a bearer key with `events:publish` to send `POST /v1/events`. Set `Content-Type: application/json` and `Idempotency-Key` (1–128 ASCII letters, digits, dots, underscores, colons or hyphens). Send a body such as `{"type":"order.created","data":{"orderId":"demo-1"}}`.
+3. A `202` response contains the event ID after the event and its matching deliveries commit together. An event with zero subscriptions is still accepted. Reusing the key within the organization with the same type and JSON data returns `200` and the original ID. Changed content returns `409`. The API accepts up to 64 KiB of uncompressed JSON, with at most 64 levels below the data object. Send large integer identifiers as strings to preserve their digits.
+4. Use an `events:read` bearer key from the same organization on `GET /v1/events/:id/deliveries` to see each delivery, its state, and its attempts with timestamps, outcome and HTTP status.
+
+The worker claims one delivery at a time. A 2xx response marks it delivered. An HTTP or transport failure marks it failed. If the process exits mid-attempt, another worker can reclaim the delivery after 30 seconds. A receiver may see a duplicate if the first attempt reached it before the worker exited. The stable `X-EventRelay-Delivery-Id` header identifies repeats. Automatic retries of failed responses and replay are later milestones.
 
 ## Verify
 
@@ -52,7 +63,7 @@ Better Auth handles local email/password accounts and issues an HTTP-only sessio
 | DELETE /v1/organizations/:org/keys/:id | Owner revokes the key. Subsequent requests with it receive 401.                                               |
 | GET /v1/events/:id                     | Requires `Authorization: Bearer <token>` and the `events:read` scope. A foreign or missing event returns 404. |
 
-Send `Content-Type: application/json` for JSON bodies and `X-EventRelay-Request: 1` for organization mutations. Organization membership is granted by account ID. Local sign-up does not verify email ownership. The `events:publish` scope is reserved for the ingestion milestone.
+Send `Content-Type: application/json` for JSON bodies and `X-EventRelay-Request: 1` for organization mutations. Organization membership is granted by account ID. Local sign-up does not verify email ownership.
 
 ### PostgreSQL persistence
 
