@@ -9,7 +9,6 @@ import {
   ChevronRight,
   CircleGauge,
   FlaskConical,
-  Layers3,
   List,
   LogOut,
   Network,
@@ -90,6 +89,7 @@ export function Workspace({
   const [view, setView] = useState<Section>("Overview"),
     [data, setData] = useState<Snapshot | null>(null),
     [event, setEvent] = useState(""),
+    [labEvent, setLabEvent] = useState(""),
     [revision, refresh] = useState(0),
     [offline, setOffline] = useState(false),
     [busy, setBusy] = useState(false),
@@ -212,6 +212,7 @@ export function Workspace({
         pendingRun.current,
       );
       pendingRun.current = null;
+      setLabEvent(r.id);
       setEvent(r.id);
     });
   }
@@ -226,7 +227,12 @@ export function Workspace({
   }
   function go(v: Section) {
     setView(v);
+    if (v === "Failure Lab") setEvent(labEvent);
     setError("");
+  }
+  function inspectEvent(id: string) {
+    setEvent(id);
+    go("Events");
   }
   const totals = events.reduce(
     (a, e) => ({
@@ -237,14 +243,22 @@ export function Workspace({
     { delivered: 0, active: 0, dead: 0 },
   );
   const detail = data?.detail;
+  const attention =
+    events.find((e) => e.dead > 0) ?? events.find((e) => e.active > 0);
   function inspector() {
     return (
       <section className="panel">
         <div className="panel-head">
-          <h2>Event inspector</h2>
+          <h2>
+            {view === "Failure Lab" ? "Observed attempts" : "Event inspector"}
+          </h2>
           <Network size={18} />
         </div>
-        {!detail || (event && detail.id !== event) ? (
+        {view === "Failure Lab" && !labEvent ? (
+          <p className="empty">
+            Run a scenario to see the receiver’s actual responses here.
+          </p>
+        ) : !detail || (event && detail.id !== event) ? (
           <p className="empty">
             {events.length
               ? "Loading event…"
@@ -271,22 +285,24 @@ export function Workspace({
                   Endpoint {shortId(d.endpoint)} · {d.count} attempts
                 </p>
                 <ol className="attempts">
-                  {d.attempts.map((a) => (
-                    <li key={a.number}>
-                      <span>Attempt {a.number}</span>
-                      <b
-                        className={
-                          "badge signal " +
-                          attemptState(a.http_status, a.outcome)
-                        }
-                      >
-                        {a.http_status
-                          ? "HTTP " + a.http_status
-                          : (a.outcome ?? "Processing")}
-                      </b>
-                      <time>{time(a.started_at)}</time>
-                    </li>
-                  ))}
+                  {[...d.attempts]
+                    .sort((a, b) => a.number - b.number)
+                    .map((a) => (
+                      <li key={a.number}>
+                        <span>Attempt {a.number}</span>
+                        <b
+                          className={
+                            "badge signal " +
+                            attemptState(a.http_status, a.outcome)
+                          }
+                        >
+                          {a.http_status
+                            ? "HTTP " + a.http_status
+                            : (a.outcome ?? "Processing")}
+                        </b>
+                        <time>{time(a.started_at)}</time>
+                      </li>
+                    ))}
                 </ol>
                 {d.count > 6 && <small>Latest six attempts shown.</small>}
                 {owner && d.state === "dead_letter" && (
@@ -328,18 +344,19 @@ export function Workspace({
             {events.map((e) => (
               <button
                 key={e.id}
+                aria-pressed={detail?.id === e.id}
                 className={
                   "event-row " + (detail?.id === e.id ? "selected" : "")
                 }
                 onClick={() => setEvent(e.id)}
               >
-                <span>
+                <Badge state={summary(e)} />
+                <span className="event-identity">
                   <strong>{e.type}</strong>
                   <small>
                     {shortId(e.id)} · {time(e.created_at)}
                   </small>
                 </span>
-                <Badge state={summary(e)} />
                 <ChevronRight size={15} />
               </button>
             ))}
@@ -394,7 +411,7 @@ export function Workspace({
             )}
           </button>
         </div>
-        <div className="org-card" data-hint={org.name}>
+        <div className="org-card" data-hint={compact ? org.name : undefined}>
           <span className="org-mark" aria-hidden="true">
             {orgMark}
           </span>
@@ -462,32 +479,17 @@ export function Workspace({
         </button>
       </aside>
       <div className="body">
-        <header>
-          <span className="flexrow">
-            <Layers3 size={16} /> Workspace <ChevronRight size={13} />
-            {view}
-          </span>
-          <span
-            className={"connection " + (offline ? "off" : "")}
-            role="status"
-          >
-            <i />
-            {offline ? "Disconnected" : data ? "Live" : "Connecting"}
-          </span>
-        </header>
         <main id="main">
-          <div className="page-title">
-            <div>
-              <small>WORKSPACE / {org.role.toUpperCase()}</small>
-              <h1>{view === "Overview" ? "Delivery overview" : view}</h1>
-            </div>
-            {view === "Overview" && owner && (
-              <button className="primary" onClick={() => go("Failure Lab")}>
-                <FlaskConical size={16} />
-                Open Failure Lab
-              </button>
-            )}
-          </div>
+          <header className="page-title">
+            <h1>{view === "Overview" ? "Delivery overview" : view}</h1>
+            <span
+              className={"connection " + (offline ? "off" : "")}
+              role="status"
+            >
+              <i />
+              {offline ? "Disconnected" : data ? "Live" : "Connecting"}
+            </span>
+          </header>
           {offline && (
             <p className="notice">
               Connection lost. Showing the last update while we reconnect.
@@ -505,103 +507,218 @@ export function Workspace({
           )}
           {view === "Overview" && (
             <>
-              <div className="metrics">
-                {(
-                  [
-                    ["Delivered", totals.delivered, Check, "delivered"],
-                    ["In progress", totals.active, Activity, "in_progress"],
-                    ["Dead letters", totals.dead, ArrowDownLeft, "dead_letter"],
-                  ] as const
-                ).map(([name, value, Icon, state]) => (
-                  <div className={"metric " + state} key={name}>
-                    <span>
-                      <Icon size={16} />
-                      {name}
-                    </span>
-                    <strong>{data ? value : "—"}</strong>
-                  </div>
-                ))}
-              </div>
-              <section className="panel chart">
-                <div className="panel-head">
-                  <div>
-                    <h2>Delivery activity</h2>
-                    <small>Deliveries per event · latest 24 events</small>
-                  </div>
-                  <Radio size={19} />
-                </div>
-                {events.length ? (
-                  <ResponsiveContainer width="100%" height={164}>
-                    <BarChart
-                      data={[...events].reverse()}
-                      maxBarSize={34}
-                      margin={{ top: 8, right: 12, bottom: 0, left: 0 }}
-                    >
-                      <CartesianGrid
-                        vertical={false}
-                        stroke="var(--line)"
-                        strokeDasharray="3 4"
-                      />
-                      <XAxis
-                        dataKey="created_at"
-                        tickFormatter={time}
-                        minTickGap={20}
-                        axisLine={false}
-                        tickLine={false}
-                        fontSize={11}
-                      />
-                      <YAxis
-                        allowDecimals={false}
-                        width={26}
-                        axisLine={false}
-                        tickLine={false}
-                        fontSize={11}
-                      />
-                      <Legend
-                        iconType="circle"
-                        iconSize={8}
-                        wrapperStyle={{ fontSize: 12 }}
-                      />
-                      <Tooltip
-                        labelFormatter={(_, payload) =>
-                          payload[0]?.payload?.type ?? ""
+              <div className="overview-readings">
+                {!events.length ? (
+                  <section className="first-event">
+                    <Radio size={28} aria-hidden="true" />
+                    <h2>
+                      {data
+                        ? "Waiting for the first event"
+                        : "Waiting for delivery data"}
+                    </h2>
+                    <p>
+                      {!data
+                        ? "Connecting to this workspace…"
+                        : enabled.length
+                          ? "Publish a matching event to see its delivery history here."
+                          : owner
+                            ? "Enable an endpoint subscription so it can receive deliveries."
+                            : "An owner can enable a subscription to start receiving deliveries."}
+                    </p>
+                    {owner && data && (
+                      <button
+                        className="primary"
+                        onClick={() =>
+                          go(enabled.length ? "Failure Lab" : "Endpoints")
                         }
-                      />
-                      <Bar
-                        dataKey="delivered"
-                        name="Delivered"
-                        stackId="a"
-                        fill="var(--success)"
-                        isAnimationActive={false}
-                      />
-                      <Bar
-                        dataKey="active"
-                        name="In progress"
-                        stackId="a"
-                        fill="var(--retry)"
-                        isAnimationActive={false}
-                      />
-                      <Bar
-                        dataKey="dead"
-                        name="Dead letters"
-                        stackId="a"
-                        fill="var(--failure)"
-                        isAnimationActive={false}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
+                      >
+                        {enabled.length
+                          ? "Try a lab event"
+                          : "Manage endpoints"}{" "}
+                        <ChevronRight size={16} />
+                      </button>
+                    )}
+                    {data && (
+                      <p className="setup-count">
+                        {enabled.length} enabled{" "}
+                        {enabled.length === 1
+                          ? "subscription"
+                          : "subscriptions"}{" "}
+                        · {eps.length - enabled.length} paused
+                      </p>
+                    )}
+                  </section>
                 ) : (
-                  <p className="empty">
-                    Waiting for the first event in this organization.
-                  </p>
+                  <section className="health-summary">
+                    <div>
+                      <h2>
+                        {attention
+                          ? attention.dead
+                            ? "Dead letters need attention"
+                            : "Deliveries in progress"
+                          : totals.delivered
+                            ? "Recent deliveries are complete"
+                            : "No matching deliveries"}
+                      </h2>
+                      <p>
+                        Based on the latest {events.length}{" "}
+                        {events.length === 1 ? "event" : "events"}.
+                      </p>
+                    </div>
+                    <button
+                      onClick={() =>
+                        inspectEvent(attention?.id ?? events[0].id)
+                      }
+                    >
+                      {attention ? "Inspect event" : "View events"}{" "}
+                      <ChevronRight size={16} />
+                    </button>
+                  </section>
                 )}
-              </section>
+                <div className="metrics">
+                  {(
+                    [
+                      ["Delivered", totals.delivered, Check, "delivered"],
+                      ["In progress", totals.active, Activity, "in_progress"],
+                      [
+                        "Dead letters",
+                        totals.dead,
+                        ArrowDownLeft,
+                        "dead_letter",
+                      ],
+                    ] as const
+                  ).map(([name, value, Icon, state]) => (
+                    <div className={"metric " + state} key={name}>
+                      <span>
+                        <Icon size={16} />
+                        {name}
+                      </span>
+                      <strong>{data ? value : "—"}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="overview-history">
+                <section className="panel chart">
+                  <div className="panel-head">
+                    <div>
+                      <h2>Delivery activity</h2>
+                      <small>Deliveries per event · latest 24 events</small>
+                    </div>
+                    <Radio size={19} />
+                  </div>
+                  {events.length ? (
+                    <ResponsiveContainer width="100%" height={216}>
+                      <BarChart
+                        data={[...events].reverse()}
+                        maxBarSize={34}
+                        margin={{ top: 8, right: 12, bottom: 0, left: 0 }}
+                      >
+                        <CartesianGrid
+                          vertical={false}
+                          stroke="var(--line)"
+                          strokeDasharray="3 4"
+                        />
+                        <XAxis
+                          dataKey="created_at"
+                          tickFormatter={time}
+                          minTickGap={20}
+                          axisLine={false}
+                          tickLine={false}
+                          fontSize={11}
+                        />
+                        <YAxis
+                          allowDecimals={false}
+                          width={26}
+                          axisLine={false}
+                          tickLine={false}
+                          fontSize={11}
+                        />
+                        <Legend
+                          iconType="circle"
+                          iconSize={8}
+                          wrapperStyle={{ fontSize: 12 }}
+                        />
+                        <Tooltip
+                          labelFormatter={(_, payload) =>
+                            payload[0]?.payload?.type ?? ""
+                          }
+                        />
+                        <Bar
+                          dataKey="delivered"
+                          name="Delivered"
+                          stackId="a"
+                          fill="var(--success)"
+                          isAnimationActive={false}
+                        />
+                        <Bar
+                          dataKey="active"
+                          name="In progress"
+                          stackId="a"
+                          fill="var(--retry)"
+                          isAnimationActive={false}
+                        />
+                        <Bar
+                          dataKey="dead"
+                          name="Dead letters"
+                          stackId="a"
+                          fill="var(--failure)"
+                          isAnimationActive={false}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="empty-plot">
+                      <p>
+                        {data
+                          ? "No deliveries yet"
+                          : offline
+                            ? "Delivery data unavailable"
+                            : "Loading delivery activity…"}
+                      </p>
+                    </div>
+                  )}
+                </section>
+                <section className="panel" aria-label="Latest events">
+                  <div className="panel-head">
+                    <h2>Latest events</h2>
+                    <List size={18} aria-hidden="true" />
+                  </div>
+                  {!events.length && (
+                    <div className="empty-feed">
+                      <p>
+                        {data
+                          ? "Incoming events will appear here."
+                          : offline
+                            ? "Event history unavailable."
+                            : "Loading recent events…"}
+                      </p>
+                      <div className="feed-outlines" aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
+                      </div>
+                    </div>
+                  )}
+                  {events.slice(0, 4).map((e) => (
+                    <button
+                      key={e.id}
+                      className="recent-link"
+                      onClick={() => inspectEvent(e.id)}
+                    >
+                      <strong>{e.type}</strong>
+                      <time dateTime={e.created_at}>{time(e.created_at)}</time>
+                      <Badge state={summary(e)} />
+                    </button>
+                  ))}
+                </section>
+              </div>
             </>
           )}
-          {(view === "Overview" || view === "Events") && (
+          {view === "Events" && (
             <div className="columns">
               {activity()}
-              {inspector()}
+              {(events.length > 0 || detail) && inspector()}
             </div>
           )}
           {view === "Endpoints" && (
@@ -648,6 +765,7 @@ export function Workspace({
                       }
                     >
                       {ep.enabled ? <Pause size={15} /> : <Play size={15} />}
+                      {ep.enabled ? "Pause" : "Resume"}
                     </button>
                   )}
                 </div>
@@ -655,7 +773,7 @@ export function Workspace({
             </section>
           )}
           {view === "Failure Lab" && (
-            <div className="columns">
+            <div className="lab-workbench">
               <section className="panel">
                 <div className="panel-head">
                   <h2>Run a scenario</h2>
@@ -673,20 +791,23 @@ export function Workspace({
                       <option value="reject">Permanent rejection</option>
                     </select>
                   </label>
-                  <div className="route">
-                    <span className="badge signal failed">
-                      {scenario === "retry_once" ? "503" : "410"}
-                    </span>
-                    <ArrowUpRight size={16} />
-                    {scenario === "retry_once" ? (
-                      <>
-                        <b className="badge signal retry_wait">Retry</b>
-                        <ArrowUpRight size={16} />
-                        <b className="badge signal delivered">200</b>
-                      </>
-                    ) : (
-                      <b className="badge signal dead_letter">Dead letter</b>
-                    )}
+                  <div className="prediction">
+                    <h3>Expected result</h3>
+                    <div className="route">
+                      <span className="badge signal failed">
+                        {scenario === "retry_once" ? "503" : "410"}
+                      </span>
+                      <ArrowUpRight size={16} />
+                      {scenario === "retry_once" ? (
+                        <>
+                          <b className="badge signal retry_wait">Retry</b>
+                          <ArrowUpRight size={16} />
+                          <b className="badge signal delivered">200</b>
+                        </>
+                      ) : (
+                        <b className="badge signal dead_letter">Dead letter</b>
+                      )}
+                    </div>
                   </div>
                   <label>
                     Endpoint

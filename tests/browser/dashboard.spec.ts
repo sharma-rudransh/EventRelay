@@ -92,7 +92,25 @@ test("signed receiver fails, retries successfully, then the console catches up a
     .click();
   await page.getByLabel("Organization name").fill("Relay operations");
   await page.getByRole("button", { name: "Create organization" }).click();
-  await page.getByRole("button", { name: "Endpoints", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Waiting for the first event" }),
+  ).toBeVisible();
+  await expect(page.locator(".metric strong")).toHaveText(["0", "0", "0"]);
+  await expect(
+    page.getByText("No deliveries yet", { exact: true }),
+  ).toBeVisible();
+  const latest = page.getByRole("region", { name: "Latest events" });
+  await expect(
+    latest.getByText("Incoming events will appear here."),
+  ).toBeVisible();
+  await expect(latest.getByRole("button")).toHaveCount(0);
+  await page.screenshot({
+    path: test.info().outputPath("overview-empty.png"),
+    fullPage: true,
+  });
+  await page
+    .getByRole("button", { name: "Manage endpoints", exact: true })
+    .click();
   await page.getByLabel("Event type").fill("order.created");
   await page.getByRole("button", { name: "Add endpoint" }).click();
   await page.getByRole("button", { name: "Pause order.created" }).click();
@@ -165,6 +183,14 @@ test("signed receiver fails, retries successfully, then the console catches up a
     ).toContainText("HTTP 410");
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(navigation);
     await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Dead letters need attention" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Inspect event" }).click();
+    await expect(
+      page.getByText("HTTP 410", { exact: true }).first(),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
     for (const width of [1440, 1024, 768, 320, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(
@@ -229,6 +255,28 @@ test("long organization names truncate and switching organizations works in both
   }
   await page.goto("/");
   const selector = page.getByRole("combobox", { name: "Organization" });
+  await expect(selector).toBeVisible();
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route(
+    "**/v1/organizations",
+    async (route) => {
+      await pending;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("status")).toHaveText(
+      "Connecting to EventRelay…",
+    );
+    await expect(page.locator(".entry-art, .sidebar")).toHaveCount(0);
+  } finally {
+    resume();
+  }
   await selector.click();
   await page.getByRole("option", { name: names[0] }).click();
   const label = page.locator(".org-name");
@@ -239,16 +287,19 @@ test("long organization names truncate and switching organizations works in both
   );
   const orgCard = page.locator(".org-card");
   const hint = () =>
-    orgCard.evaluate((el) => getComputedStyle(el, "::after").display);
+    orgCard.evaluate((el) => {
+      const style = getComputedStyle(el, "::after");
+      return style.content !== "none" && style.display !== "none";
+    });
   await selector.hover();
-  await expect.poll(hint).toBe("block");
+  await expect.poll(hint).toBe(false);
   await expect(orgCard).toHaveCSS("border-top-width", "0px");
   await page.keyboard.press("Escape");
-  await expect.poll(hint).toBe("none");
+  await expect.poll(hint).toBe(false);
   const selected = page.locator('#workspace-nav [aria-current="page"]');
   await selector.click();
   await expect(page.getByRole("option", { name: names[1] })).toBeVisible();
-  await expect.poll(hint).toBe("none");
+  await expect.poll(hint).toBe(false);
   await expect
     .poll(() =>
       selector.evaluate(
@@ -264,9 +315,9 @@ test("long organization names truncate and switching organizations works in both
   const heading = page.getByRole("heading", { name: "Delivery overview" });
   await heading.hover();
   await selector.hover();
-  await expect.poll(hint).toBe("block");
+  await expect.poll(hint).toBe(false);
   await heading.hover();
-  await expect.poll(hint).toBe("none");
+  await expect.poll(hint).toBe(false);
   await expect(selected).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(selected.locator(".nav-icon")).toHaveCSS(
     "background-color",
@@ -300,10 +351,25 @@ test("long organization names truncate and switching organizations works in both
   await page.getByRole("option", { name: names[1] }).click();
   await expect(selector.locator("option:checked")).toHaveText(names[1]);
   await expect(page.locator(".sidebar")).toHaveCSS("width", "52px");
+  const centerSpread = await page.locator(".sidebar").evaluate((rail) => {
+    const centers = Array.from(
+      rail.querySelectorAll(
+        ".brand-symbol, .rail-toggle svg, .org-mark, .nav-icon svg",
+      ),
+      (el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.x + rect.width / 2;
+      },
+    );
+    return Math.max(...centers) - Math.min(...centers);
+  });
+  expect(centerSpread).toBeLessThanOrEqual(0.5);
+  await expect(page.locator(".org-mark")).toHaveCSS("width", "32px");
   await selector.hover();
-  await expect.poll(hint).toBe("block");
+  await expect.poll(hint).toBe(true);
   const logout = page.getByRole("button", { name: "Sign out" });
   await logout.hover();
+  await expect.poll(hint).toBe(false);
   await expect(logout).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(logout.locator(".nav-icon")).not.toHaveCSS(
     "background-color",
@@ -312,7 +378,7 @@ test("long organization names truncate and switching organizations works in both
   await expect(selected).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(selected.locator(".nav-icon")).toHaveCSS(
     "background-color",
-    "rgb(202, 213, 222)",
+    "rgb(2, 132, 199)",
   );
   await page.getByRole("button", { name: "Expand sidebar" }).press("Enter");
   await expect(label).toHaveText(names[1]);

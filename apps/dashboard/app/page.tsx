@@ -76,6 +76,12 @@ export default function Page() {
     await api("/api/auth/sign-out", "POST", {});
     await load();
   };
+  if (screen === "loading")
+    return (
+      <main className="session-loading">
+        <p role="status">Connecting to EventRelay…</p>
+      </main>
+    );
   if (screen === "console" && orgs?.length)
     return (
       <Workspace
@@ -110,9 +116,7 @@ export default function Page() {
         </div>
       </section>
       <section className="entry-form">
-        {screen === "loading" ? (
-          <p role="status">Connecting to EventRelay…</p>
-        ) : screen === "error" ? (
+        {screen === "error" ? (
           <>
             <h2>Connection unavailable</h2>
             <p role="alert">{error}</p>

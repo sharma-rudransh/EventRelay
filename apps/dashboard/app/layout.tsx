@@ -1,3 +1,5 @@
+import "@fontsource-variable/ibm-plex-sans/wght.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
 import "./styles.css";
 import type { ReactNode } from "react";
 export const metadata = {
