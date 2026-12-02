@@ -57,7 +57,9 @@ services:
   receiver:
     <<: *app
     command: ["node", "apps/mock-receiver/src/server.ts"]
-    environment: { EVENTRELAY_COMPOSE: "1" }
+    environment:
+      EVENTRELAY_COMPOSE: "1"
+      WEBHOOK_SIGNING_KEY: ${WEBHOOK_SIGNING_KEY:-}
     healthcheck:
       test:
         [
@@ -75,6 +77,7 @@ services:
     environment:
       <<: *db-env
       EVENTRELAY_COMPOSE: "1"
+      WEBHOOK_SIGNING_KEY: ${WEBHOOK_SIGNING_KEY:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
       receiver: { condition: service_healthy }

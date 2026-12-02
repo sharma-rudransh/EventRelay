@@ -10,30 +10,32 @@ Use Node.js 24.20 or later in the 24.x line and its bundled npm. From the reposi
 npm.cmd ci
 ```
 
-For first-time setup, copy `.env.example` to `.env`. Set a private `PGPASSWORD` and generate a random signing secret with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Save that value as `BETTER_AUTH_SECRET` in the ignored root `.env` and keep it stable across restarts. Use the same origin as `BETTER_AUTH_URL` when calling the API.
+For first-time setup, copy `.env.example` to `.env` and set a private `PGPASSWORD`. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` twice. Save one value as `BETTER_AUTH_SECRET` and the other as `WEBHOOK_SIGNING_KEY` in the ignored root `.env`. Keep them stable across restarts. Only the worker and controlled receiver need the webhook key. Use the same origin as `BETTER_AUTH_URL` when calling the API.
 
 To run the complete stack, use `docker compose --profile app up --build -d`. Compose migrates PostgreSQL before starting the API and worker. The receiver is reachable inside the Compose network. Use `docker compose --profile app stop` to stop the services.
 
-For native Node development, start only the database with `docker compose up --wait db`, then run `npm.cmd run db:migrate`. In separate terminals start `npm.cmd run start:api`, `npm.cmd run start:receiver` and `npm.cmd run start:worker`. Use `npm` outside Windows. The direct receiver example below uses this native setup.
+For native Node development, start only the database with `docker compose up --wait db`, then run `npm.cmd run db:migrate`. In separate terminals start `npm.cmd run start:api`, `npm.cmd run start:receiver` and `npm.cmd run start:worker`. Use `npm` outside Windows. When upgrading an existing installation, stop the application services before migrating; restart them together with matching code and webhook keys. Older workers are incompatible with the delivery states introduced in migration 005.
 
 ## Exercise the services
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
 
-$event = @{ type = 'order.created'; data = @{ orderId = 'demo-1' } } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4000/webhooks -ContentType 'application/json' -Body $event
+Invoke-RestMethod http://127.0.0.1:4000/health
 ```
 
-| Request                                | Expected result                                                     |
-| -------------------------------------- | ------------------------------------------------------------------- |
-| `GET /health` on port 3000             | `200 {"status":"ok"}`                                               |
-| Valid `POST /webhooks` on port 4000    | `200 {"received":true,"type":"order.created"}` for the sample above |
-| Malformed JSON or invalid event fields | 400                                                                 |
-| Body over 64 KiB                       | 413                                                                 |
-| Unsupported content type or encoding   | 415                                                                 |
+| Request                                       | Expected result                                                           |
+| --------------------------------------------- | ------------------------------------------------------------------------- |
+| `GET /health` on port 3000                    | `200 {"status":"ok"}`                                                     |
+| Signed `POST /webhooks` on port 4000          | `200 {"received":true,"type":"order.created"}` for an order.created event |
+| Missing, incorrect or expired signature       | 401                                                                       |
+| Signed malformed JSON or invalid event fields | 400                                                                       |
+| Body over 64 KiB                              | 413                                                                       |
+| Unsupported content type or encoding          | 415                                                                       |
 
 The receiver expects an `application/json` object with a nonblank `type` of up to 128 characters and a `data` object. Its acknowledgement confirms receipt in memory.
+
+Each attempt carries `X-EventRelay-Timestamp` (Unix seconds), `X-EventRelay-Delivery-Id`, `X-EventRelay-Event-Id`, and `X-EventRelay-Signature`. To verify, hex-decode the 32-byte secret and compute HMAC-SHA256 over the UTF-8 prefix `v1.<timestamp>.<delivery-id>.<event-id>.` followed by the exact uncompressed request body bytes. The signature is `v1=` followed by the lowercase hex digest. The receiver checks the digest before parsing JSON and allows five minutes of clock skew in either direction. A valid request can be repeated within that window; use the stable delivery ID to deduplicate effects. This installation key is for the single controlled receiver, not for distribution to tenants. Subscriptions cannot specify a URL and the worker does not follow redirects.
 
 ## Publish and inspect an event
 
@@ -41,6 +43,12 @@ The receiver expects an `application/json` object with a nonblank `type` of up t
 2. Use a bearer key with `events:publish` to send `POST /v1/events`. Set `Content-Type: application/json` and `Idempotency-Key` (1–128 ASCII letters, digits, dots, underscores, colons or hyphens). Send a body such as `{"type":"order.created","data":{"orderId":"demo-1"}}`.
 3. A `202` response contains the event ID after the event and its matching deliveries commit together. An event with zero subscriptions is still accepted. Reusing the key within the organization with the same type and JSON data returns `200` and the original ID. Changed content returns `409`. The API accepts up to 64 KiB of uncompressed JSON, with at most 64 levels below the data object. Send large integer identifiers as strings to preserve their digits.
 4. Use an `events:read` bearer key from the same organization on `GET /v1/events/:id/deliveries` to see each delivery, its state, and its attempts with timestamps, outcome and HTTP status.
+
+### Tenant traffic limits
+
+Each organization can register 16 subscriptions, accept 60 new events in a rolling minute, and have 64 active deliveries (pending, processing, or waiting to retry). These limits are shared across its keys and API processes. Publishing reserves room for the entire fan-out or accepts nothing. A duplicate of an accepted publish still returns its original ID even when the queue is full.
+
+Registration at capacity returns `409 subscription_limit`. A rate-limited publish returns `429 publish_rate_limited` with `Retry-After: 60`. A publish or owner replay that would exceed queue capacity returns `429 delivery_queue_full` with `Retry-After: 1`; retry with the same publish key after capacity frees up. These are admission limits, not dedicated worker slots or a latency guarantee.
 
 ### Retries and dead letters
 

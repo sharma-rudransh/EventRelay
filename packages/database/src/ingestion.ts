@@ -1,4 +1,10 @@
 import type { Pool } from "pg";
+import {
+  admissionTransaction,
+  fitsQueue,
+  lockTenant,
+  tenantLimits,
+} from "./admission.ts";
 
 export const mockEndpoint = "http://127.0.0.1:4000/webhooks";
 
@@ -8,13 +14,22 @@ export async function subscribeEndpoint(
   owner: string,
   type: string,
 ) {
-  const result = await db.query<{ id: string }>(
-    `INSERT INTO endpoints (organization_id, url, event_type)
+  return admissionTransaction(db, async (tx) => {
+    if (!(await lockTenant(tx, org, owner))) return;
+    const endpoints = await tx.query(
+      "SELECT 1 FROM endpoints WHERE organization_id=$1 LIMIT $2",
+      [org, tenantLimits.subscriptions],
+    );
+    if (endpoints.rows.length >= tenantLimits.subscriptions)
+      return "limit" as const;
+    const result = await tx.query<{ id: string }>(
+      `INSERT INTO endpoints (organization_id, url, event_type)
      SELECT organization_id, $3, $4 FROM memberships
      WHERE organization_id = $1 AND user_id = $2 AND role = 'owner' RETURNING id`,
-    [org, owner, mockEndpoint, type],
-  );
-  return result.rows.at(0);
+      [org, owner, mockEndpoint, type],
+    );
+    return result.rows.at(0);
+  });
 }
 
 export async function publishEvent(
@@ -25,26 +40,39 @@ export async function publishEvent(
   data: Record<string, unknown>,
 ) {
   const args = [org, key, type, JSON.stringify(data)];
-  const inserted = await db.query<{ id: string }>(
-    `WITH accepted AS (
-       INSERT INTO events (organization_id, idempotency_key, type, data) VALUES ($1,$2,$3,$4)
-       ON CONFLICT (organization_id, idempotency_key) DO NOTHING RETURNING id, organization_id, type
-     ), fanout AS (
-       INSERT INTO deliveries (organization_id, event_id, endpoint_id)
-       SELECT a.organization_id, a.id, ep.id FROM accepted a
-       JOIN endpoints ep ON ep.organization_id = a.organization_id AND ep.event_type = a.type
-     ) SELECT id FROM accepted`,
-    args,
-  );
-  if (inserted.rowCount) return { status: 202, id: inserted.rows[0].id };
-  // A new statement sees the winner of a concurrent insert under READ COMMITTED.
-  const prior = await db.query<{ id: string }>(
-    `SELECT id FROM events WHERE organization_id = $1 AND idempotency_key = $2 AND type = $3 AND data = $4::jsonb`,
-    args,
-  );
-  return prior.rowCount
-    ? { status: 200, id: prior.rows[0].id }
-    : { status: 409 };
+  return admissionTransaction(db, async (tx) => {
+    await lockTenant(tx, org);
+    const prior = await tx.query<{ id: string; matches: boolean }>(
+      `SELECT id, type=$3 AND data=$4::jsonb AS matches FROM events WHERE organization_id=$1 AND idempotency_key=$2`,
+      args,
+    );
+    if (prior.rowCount)
+      return prior.rows[0].matches
+        ? { status: 200, id: prior.rows[0].id }
+        : { status: 409 };
+    const recent = await tx.query(
+      "SELECT 1 FROM events WHERE organization_id=$1 AND created_at > statement_timestamp() - interval '1 minute' LIMIT $2",
+      [org, tenantLimits.eventsPerMinute],
+    );
+    if (recent.rows.length >= tenantLimits.eventsPerMinute)
+      return { status: 429, error: "publish_rate_limited" };
+    const endpoints = await tx.query<{ id: string }>(
+      "SELECT id FROM endpoints WHERE organization_id=$1 AND event_type=$2 LIMIT $3",
+      [org, type, tenantLimits.activeDeliveries + 1],
+    );
+    if (!(await fitsQueue(tx, org, endpoints.rows.length)))
+      return { status: 429, error: "delivery_queue_full" };
+    const inserted = await tx.query<{ id: string }>(
+      "INSERT INTO events (organization_id,idempotency_key,type,data,created_at) VALUES ($1,$2,$3,$4,clock_timestamp()) RETURNING id",
+      args,
+    );
+    const id = inserted.rows[0].id;
+    await tx.query(
+      "INSERT INTO deliveries (organization_id,event_id,endpoint_id) SELECT $1,$2,unnest($3::uuid[])",
+      [org, id, endpoints.rows.map((ep) => ep.id)],
+    );
+    return { status: 202, id };
+  });
 }
 
 export async function deliveryHistory(db: Pool, org: string, event: string) {

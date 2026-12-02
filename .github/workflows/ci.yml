@@ -41,6 +41,7 @@ jobs:
           npm run db:migrate
           npm run test:db
           export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
+          export WEBHOOK_SIGNING_KEY="$(openssl rand -hex 32)"
           docker compose --profile app up --build --wait --wait-timeout 90
           node scripts/check-delivery.mjs
           node scripts/check-delivery.mjs --check-worker-recovery

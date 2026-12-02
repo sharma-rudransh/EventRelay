@@ -1,7 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createPool } from "../../../packages/database/src/pool.ts";
 import { deliverOne } from "./worker.ts";
+import { signingKey } from "../../../packages/webhooks/signatures.ts";
 
+const key = signingKey();
 const db = createPool();
 let stopping = false;
 process.once("SIGTERM", () => {
@@ -18,7 +20,7 @@ let retryDelayMs = 500;
 try {
   while (!stopping) {
     try {
-      const delivered = await deliverOne(db, receiver);
+      const delivered = await deliverOne(db, receiver, key);
       retryDelayMs = 500;
       if (!delivered && !stopping) await delay(500);
     } catch {

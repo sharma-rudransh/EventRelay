@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { admissionTransaction, fitsQueue, lockTenant } from "./admission.ts";
 
 const maxAttempts = 3;
 
@@ -85,22 +86,26 @@ export async function replayDelivery(
   id: string,
   user: string,
 ) {
-  const result = await db.query<{ state: string }>(
-    `WITH owned AS MATERIALIZED (
+  return admissionTransaction(db, async (tx) => {
+    if (!(await lockTenant(tx, org, user))) return 404;
+    const canQueue = await fitsQueue(tx, org, 1);
+    const result = await tx.query<{ state: string }>(
+      `WITH owned AS MATERIALIZED (
        SELECT d.id, d.state FROM deliveries d JOIN memberships m ON m.organization_id = d.organization_id
        WHERE d.id = $1 AND d.organization_id = $2 AND m.user_id = $3 AND m.role = 'owner'
        FOR UPDATE OF d
      ), replayed AS (
        UPDATE deliveries d SET state = 'pending', available_at = clock_timestamp(), cycle_start = d.attempt_count
-       FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter'
+        FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter' AND $4::boolean
        RETURNING d.id, d.attempt_count
      ), audited AS (
        INSERT INTO delivery_replays (delivery_id, after_attempt, requested_by)
        SELECT id, attempt_count, $3 FROM replayed
      ) SELECT state FROM owned`,
-    [id, org, user],
-  );
-  const delivery = result.rows.at(0);
-  if (!delivery) return 404;
-  return delivery.state === "dead_letter" ? 202 : 409;
+      [id, org, user, canQueue],
+    );
+    const delivery = result.rows.at(0);
+    if (!delivery) return 404;
+    return delivery.state === "dead_letter" ? (canQueue ? 202 : 429) : 409;
+  });
 }
