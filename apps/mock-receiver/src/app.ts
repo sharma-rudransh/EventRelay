@@ -15,7 +15,7 @@ export function createReceiver(key: Buffer) {
   });
 
   app.post(
-    "/webhooks",
+    ["/webhooks", "/ready/signing"],
     (req, res, next) => {
       if (!req.is("application/json")) {
         res.status(415).json({ error: "expected_json" });
@@ -30,6 +30,12 @@ export function createReceiver(key: Buffer) {
         !verifySignature(key, (name) => req.get(name), req.body)
       ) {
         res.status(401).json({ error: "invalid_signature" });
+        return;
+      }
+      // A probe authenticates the same bytes and clock as a delivery but
+      // cannot dispatch an event. Its body is not a valid event envelope.
+      if (req.path === "/ready/signing") {
+        res.sendStatus(204);
         return;
       }
       let envelope: unknown;

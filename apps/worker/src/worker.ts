@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { randomUUID } from "node:crypto";
 import {
   claimDelivery,
   finishDelivery,
@@ -13,8 +14,10 @@ export async function deliverOne(
   db: Pool,
   receiver = mockEndpoint,
   key = signingKey(),
+  onUnauthorized?: () => void,
 ) {
   const claim = await claimDelivery(db);
+  if (claim === null) return true;
   if (!claim) return false;
   let status: number | null = null;
   const blockedDestination = claim.url !== mockEndpoint;
@@ -34,6 +37,7 @@ export async function deliverOne(
         body,
       });
       status = response.status;
+      if (status === 401) onUnauthorized?.();
       await response.body?.cancel();
     } catch {
       // Transport errors carry no HTTP status. Never persist the raw message or body.
@@ -41,4 +45,41 @@ export async function deliverOne(
   }
   await finishDelivery(db, claim, status, blockedDestination);
   return true;
+}
+
+export class SigningNotReady extends Error {}
+
+// Probe before the first claim and again after a real signature rejection.
+// Normal network failures after startup retain the regular delivery retry policy.
+export function verifiedWorker(
+  db: Pool,
+  receiver = mockEndpoint,
+  key = signingKey(),
+) {
+  let ready = false;
+  return async () => {
+    if (!ready) {
+      const body = Buffer.from("{}");
+      try {
+        const response = await fetch(new URL("/ready/signing", receiver), {
+          method: "POST",
+          redirect: "manual",
+          signal: AbortSignal.timeout(5000),
+          headers: {
+            "content-type": "application/json",
+            ...signedHeaders(key, randomUUID(), randomUUID(), body),
+          },
+          body,
+        });
+        await response.body?.cancel();
+        ready = response.status === 204;
+      } catch {
+        /* Retry compatibility checks without consuming a lease. */
+      }
+      if (!ready) throw new SigningNotReady();
+    }
+    return deliverOne(db, receiver, key, () => {
+      ready = false;
+    });
+  };
 }

@@ -11,7 +11,12 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { createApp } from "../../../apps/api/src/app.ts";
 import { createReceiver } from "../../../apps/mock-receiver/src/app.ts";
-import { deliverOne } from "../../../apps/worker/src/worker.ts";
+import {
+  deliverOne,
+  SigningNotReady,
+  verifiedWorker,
+} from "../../../apps/worker/src/worker.ts";
+import { admissionTransaction, AdmissionBusy } from "../src/admission.ts";
 import { claimDelivery, finishDelivery } from "../src/deliveries.ts";
 import {
   deliveryHistory,
@@ -64,6 +69,77 @@ function publish(key: string, tenant = org) {
     paid: true,
   });
 }
+
+it("pauses before claiming with mismatched keys and checks again after a receiver key change", async () => {
+  const mismatched = createReceiver(randomBytes(32));
+  let destination = mismatched;
+  const server = createServer((req, res) => destination(req, res)).listen(
+    0,
+    "127.0.0.1",
+  );
+  try {
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks`;
+    const poll = verifiedWorker(db, url, key);
+    await subscribe();
+    const history = async (id: string) =>
+      (await deliveryHistory(db, org, id))?.deliveries;
+    const first = await publish("before-start");
+    await expect(poll()).rejects.toBeInstanceOf(SigningNotReady);
+    expect(await history(first.id!)).toMatchObject([
+      { state: "pending", attempts: [] },
+    ]);
+    destination = receiver;
+    expect(await poll()).toBe(true);
+    expect(await history(first.id!)).toMatchObject([
+      { state: "delivered", attempts: [{ number: 1, httpStatus: 200 }] },
+    ]);
+    destination = mismatched;
+    const second = await publish("in-flight");
+    await poll();
+    expect(await history(second.id!)).toMatchObject([
+      { state: "dead_letter", attempts: [{ httpStatus: 401 }] },
+    ]);
+    const third = await publish("after-change");
+    await expect(poll()).rejects.toBeInstanceOf(SigningNotReady);
+    expect(await history(third.id!)).toMatchObject([
+      { state: "pending", attempts: [] },
+    ]);
+    destination = receiver;
+    await poll();
+    expect(await history(third.id!)).toMatchObject([
+      { state: "delivered", attempts: [{ number: 1, httpStatus: 200 }] },
+    ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("expires a waiting admission without checking out a database client", async () => {
+  const small = new Pool({ options, max: 2, connectionTimeoutMillis: 500 });
+  const entered = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const holder = admissionTransaction(small, org, async () => {
+    entered.resolve();
+    await done.promise;
+  });
+  try {
+    await entered.promise;
+    const waiting = admissionTransaction(small, org, async () => {
+      throw Error("expired operation ran");
+    });
+    const expired = expect(waiting).rejects.toBeInstanceOf(AdmissionBusy);
+    expect(
+      (await publishEvent(small, other, "independent", "check", {})).status,
+    ).toBe(202);
+    await expired;
+  } finally {
+    done.resolve();
+    await holder;
+    await small.end();
+  }
+});
 
 it("limits concurrent fan-out per tenant and admits a rejected publish after space is freed", async () => {
   for (let i = 0; i < 16; i++) await subscribe();
@@ -474,7 +550,7 @@ it("enforces the HTTP deadline and schedules a retry for a silent receiver", asy
   }
 }, 10000);
 
-it("dead-letters the third expired lease and rejects its late completion", async () => {
+it("reports work after retiring the third expired lease so the worker polls again immediately", async () => {
   await subscribe();
   const event = await publish("abandon-budget");
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -485,7 +561,13 @@ it("dead-letters the third expired lease and rejects its late completion", async
     ]);
     expect(await finishDelivery(db, claim, 200)).toBe(false);
   }
-  expect(await claimDelivery(db)).toBeUndefined();
+  await subscribe(other);
+  const waiting = await publish("next-in-queue", other);
+  expect(await deliverOne(db)).toBe(true);
+  const next = (await claimDelivery(db))!;
+  expect(next.event_id).toBe(waiting.id);
+  expect(await finishDelivery(db, next, 204)).toBe(true);
+  expect(await deliverOne(db)).toBe(false);
   expect((await deliveryHistory(db, org, event.id!))?.deliveries).toMatchObject(
     [
       {
@@ -542,7 +624,9 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
   const event = await publish("replay-budget");
   const first = (await claimDelivery(db))!;
   const path = `/v1/organizations/${org}/deliveries/${first.id}/replay`;
-  await owner.agent.post(path).set(header).expect(409);
+  const replay = (afterAttempt = 3) =>
+    owner.agent.post(path).set(header).send({ afterAttempt });
+  await replay(1).expect(409);
   for (const [i, status] of [429, 503, 408].entries()) {
     const claim = i === 0 ? first : (await claimDelivery(db))!;
     expect(await finishDelivery(db, claim, status)).toBe(true);
@@ -586,30 +670,37 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
     .set("Authorization", "Bearer " + key.body.token)
     .expect(401);
   await owner.agent.post(path).expect(403);
-  await member.agent.post(path).set(header).expect(404);
-  await outsider.agent.post(path).set(header).expect(404);
-  await outsider.agent.post(path.replace(org, other)).set(header).expect(404);
+  await owner.agent.post(path).set(header).expect(400);
+  await replay(2).expect(409);
+  await member.agent
+    .post(path)
+    .set(header)
+    .send({ afterAttempt: 3 })
+    .expect(404);
+  await outsider.agent
+    .post(path)
+    .set(header)
+    .send({ afterAttempt: 3 })
+    .expect(404);
+  await outsider.agent
+    .post(path.replace(org, other))
+    .set(header)
+    .send({ afterAttempt: 3 })
+    .expect(404);
   expect(await history()).toEqual(before);
   // A manual replay must reserve a queue slot, just like a new publish.
   for (let i = 1; i < 16; i++) await subscribe();
   const backlog = await Promise.all(
     Array.from({ length: 4 }, (_, i) => publish("fill-" + i)),
   );
-  await owner.agent
-    .post(path)
-    .set(header)
-    .expect("Retry-After", "1")
-    .expect(429);
+  await replay().expect("Retry-After", "1").expect(429);
   expect(await history()).toEqual(before);
   await db.query(
     "UPDATE deliveries SET state='delivered' WHERE event_id = ANY($1::uuid[])",
     [backlog.map((r) => r.id)],
   );
-  const responses = await Promise.all([
-    owner.agent.post(path).set(header),
-    owner.agent.post(path).set(header),
-  ]);
-  expect(responses.map((r) => r.status).sort()).toEqual([202, 409]);
+  const responses = await Promise.all([replay(), replay()]);
+  expect(responses.map((r) => r.status).sort()).toEqual([200, 202]);
   const next = (await claimDelivery(db))!;
   expect(next).toMatchObject({
     id: first.id,
@@ -621,8 +712,23 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
   await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
     first.id,
   ]);
+  expect(await finishDelivery(db, (await claimDelivery(db))!, 410)).toBe(true);
+  // The first response was lost. The original request must not replay a newer dead letter.
+  await replay(3).expect(200, { id: first.id });
+  expect(await claimDelivery(db)).toBeUndefined();
+  expect(await history()).toMatchObject({
+    state: "dead_letter",
+    replays: [{ afterAttempt: 3 }],
+  });
+  await outsider.agent
+    .post(path)
+    .set(header)
+    .send({ afterAttempt: 3 })
+    .expect(404);
+  await replay(5).expect(202);
   expect(await finishDelivery(db, (await claimDelivery(db))!, 204)).toBe(true);
-  await owner.agent.post(path).set(header).expect(409);
+  await replay(5).expect(200);
+  await replay(6).expect(409);
   const result = await request(app)
     .get(`/v1/events/${event.id}/deliveries`)
     .set("Authorization", "Bearer " + key.body.token)
@@ -631,8 +737,11 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
     {
       id: first.id,
       state: "delivered",
-      replays: [{ afterAttempt: 3, requestedAt: expect.any(String) }],
-      attempts: [429, 503, 408, 425, 204].map((httpStatus, i) => ({
+      replays: [3, 5].map((afterAttempt) => ({
+        afterAttempt,
+        requestedAt: expect.any(String),
+      })),
+      attempts: [429, 503, 408, 425, 410, 204].map((httpStatus, i) => ({
         number: i + 1,
         httpStatus,
       })),
@@ -645,5 +754,5 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
         [first.id],
       )
     ).rows,
-  ).toEqual([{ requested_by: owner.id }]);
+  ).toEqual([{ requested_by: owner.id }, { requested_by: owner.id }]);
 }, 15000);

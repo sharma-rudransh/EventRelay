@@ -3,6 +3,7 @@ import { betterAuth } from "better-auth";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import type { Pool } from "pg";
 import { tenantRoutes } from "./tenants.ts";
+import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
 
 export function createApp(database: Pool, baseURL: string, secret: string) {
   if (secret.length < 32)
@@ -40,6 +41,10 @@ export function createApp(database: Pool, baseURL: string, secret: string) {
   const handleError: ErrorRequestHandler = (error, _req, res, next) => {
     if (res.headersSent) {
       next(error);
+      return;
+    }
+    if (error instanceof AdmissionBusy) {
+      res.set("Retry-After", "1").status(429).json({ error: "admission_busy" });
       return;
     }
     let status = 500;

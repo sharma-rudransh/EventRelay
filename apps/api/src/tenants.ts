@@ -226,11 +226,20 @@ export function tenantRoutes(
   });
   router.post("/organizations/:org/deliveries/:id/replay", async (req, res) => {
     const { org, id } = req.params;
+    const afterAttempt = req.body?.afterAttempt;
+    if (
+      !Number.isInteger(afterAttempt) ||
+      afterAttempt < 1 ||
+      afterAttempt > 2147483647
+    ) {
+      res.status(400).json({ error: "invalid_replay_attempt" });
+      return;
+    }
     const status = uuid.test(id)
-      ? await replayDelivery(db, org, id, res.locals.userId)
+      ? await replayDelivery(db, org, id, res.locals.userId, afterAttempt)
       : 404;
-    if (status === 202) {
-      res.status(202).json({ id });
+    if (status === 202 || status === 200) {
+      res.status(status).json({ id });
       return;
     }
     if (status === 429) {
@@ -241,7 +250,7 @@ export function tenantRoutes(
       return;
     }
     res.status(status).json({
-      error: status === 404 ? "not_found" : "delivery_not_dead_lettered",
+      error: status === 404 ? "not_found" : "replay_state_conflict",
     });
   });
   router.post("/organizations/:org/keys", async (req, res) => {

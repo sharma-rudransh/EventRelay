@@ -18,6 +18,8 @@ For native Node development, start only the database with `docker compose up --w
 
 ## Exercise the services
 
+An application-only downgrade across migration 005 is unsupported: pre-005 workers cannot process scheduled retries. Prefer a forward fix. If a downgrade across that boundary is unavoidable, stop publishers and workers and plan a coordinated restore of matching application code and a verified pre-upgrade database backup. A restore can discard newer events and attempt history; reconcile those changes before restarting traffic.
+
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
 
@@ -37,6 +39,10 @@ The receiver expects an `application/json` object with a nonblank `type` of up t
 
 Each attempt carries `X-EventRelay-Timestamp` (Unix seconds), `X-EventRelay-Delivery-Id`, `X-EventRelay-Event-Id`, and `X-EventRelay-Signature`. To verify, hex-decode the 32-byte secret and compute HMAC-SHA256 over the UTF-8 prefix `v1.<timestamp>.<delivery-id>.<event-id>.` followed by the exact uncompressed request body bytes. The signature is `v1=` followed by the lowercase hex digest. The receiver checks the digest before parsing JSON and allows five minutes of clock skew in either direction. A valid request can be repeated within that window; use the stable delivery ID to deduplicate effects. This installation key is for the single controlled receiver, not for distribution to tenants. Subscriptions cannot specify a URL and the worker does not follow redirects.
 
+**Signing readiness and key changes.** On startup the worker sends a signed probe to `POST /ready/signing` before it claims any delivery. Unlike `/health`, the probe checks the actual key and timestamp. If it fails, the worker backs off and retries without spending delivery attempts. If a running receiver changes keys, one in-flight request per worker can still receive `401` and become a dead letter; that worker then pauses claims until the probe succeeds again.
+
+For upgrades, rotation or rollback, stop **all** workers first, deploy the receiver and matching worker version and key together, then restart workers. Older workers cannot perform this check. If a delivery already failed with `401`, confirm a signed delivery succeeds after recovery, then have its organization owner replay it; wait for queue capacity if replay returns `429`. Changing the key alone does not replay dead letters.
+
 ## Publish and inspect an event
 
 1. As an organization owner, send `POST /v1/organizations/:org/endpoints` with the session cookie, `X-EventRelay-Request: 1` and `{"type":"order.created"}`. Each registration creates one subscription to the controlled receiver.
@@ -50,13 +56,17 @@ Each organization can register 16 subscriptions, accept 60 new events in a rolli
 
 Registration at capacity returns `409 subscription_limit`. A rate-limited publish returns `429 publish_rate_limited` with `Retry-After: 60`. A publish or owner replay that would exceed queue capacity returns `429 delivery_queue_full` with `Retry-After: 1`; retry with the same publish key after capacity frees up. These are admission limits, not dedicated worker slots or a latency guarantee.
 
+A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API process, at most one new publish per organization enters its transaction at a time. Up to 16 more wait for at most a second without holding database connections. Subscription and replay operations use a separate lane per organization and actor. A competing database tenant lock returns backpressure immediately, including across API processes. Retry a publish with its original idempotency key; settled publishes do not require an admission lock.
+
 ### Retries and dead letters
 
 The worker gives the receiver five seconds to respond. A 2xx response completes the delivery. A transport error, timeout, HTTP 408, 425, 429 or 5xx is retryable. PostgreSQL stores the next eligible time, and the delivery history shows it as `nextAttemptAt`. The delay is randomized between 0.5 and 1 second after the first attempt and between 1 and 2 seconds after the second. A worker can pick up a due retry after a restart.
 
 Each delivery gets up to three attempts. An expired worker lease counts toward that limit. When the budget runs out, the delivery enters `dead_letter`. Other HTTP responses, including redirects, and disallowed destinations go directly to `dead_letter`. Existing failed deliveries become dead letters when the migration runs.
 
-An organization owner can send `POST /v1/organizations/:org/deliveries/:id/replay` with their session cookie and `X-EventRelay-Request: 1`. A `202` response means the dead letter has been queued with a fresh attempt budget. A visible delivery in any other state returns `409`. Members and owners of other organizations receive `404`. Replay keeps the same event and delivery IDs, continues the attempt numbering and records the replay in delivery history.
+To replay a dead letter, an organization owner sends `POST /v1/organizations/:org/deliveries/:id/replay` with their session cookie, `X-EventRelay-Request: 1`, and a JSON body such as `{"afterAttempt":3}`. Use the last attempt number from the delivery history when making the replay decision. Missing or invalid attempt numbers return `400`. A new replay returns `202`, keeps the IDs and history, and grants a fresh attempt budget.
+
+If the response is lost, retry with **the same attempt number**. A `200` confirms that replay was already accepted; it does not enqueue another delivery, even if the delivery has since failed again. A stale or inapplicable attempt with no accepted replay returns `409`. A new replay decision requires a fresh read of the dead letter. Members and owners of other organizations receive `404` for valid replay requests.
 
 If the receiver processes a webhook and its response is lost, EventRelay may send it again. Receivers that need to apply a change only once should deduplicate by the stable `X-EventRelay-Delivery-Id` across retries and manual replays.
 

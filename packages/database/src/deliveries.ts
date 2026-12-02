@@ -14,7 +14,9 @@ export interface Claim {
 }
 
 export async function claimDelivery(db: Pool) {
-  const result = await db.query<Claim>(
+  const result = await db.query<
+    Claim & { state: "processing" | "dead_letter" }
+  >(
     `WITH candidate AS (
        SELECT id, attempt_count AS previous_number,
          (state = 'processing' AND attempt_count - cycle_start >= $1) AS exhausted
@@ -32,12 +34,13 @@ export async function claimDelivery(db: Pool) {
      ), started AS (
        INSERT INTO delivery_attempts (delivery_id, number, started_at)
        SELECT id, attempt_count, clock_timestamp() FROM claimed WHERE state = 'processing'
-     ) SELECT c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt, ep.url, e.type, e.data
-       FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id
-       WHERE c.state = 'processing'`,
+      ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt, ep.url, e.type, e.data
+        FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id`,
     [maxAttempts],
   );
-  return result.rows.at(0);
+  const row = result.rows.at(0);
+  // null means we retired an exhausted lease; undefined means no work was due.
+  return row?.state === "dead_letter" ? null : row;
 }
 
 export async function finishDelivery(
@@ -85,27 +88,41 @@ export async function replayDelivery(
   org: string,
   id: string,
   user: string,
+  afterAttempt: number,
 ) {
-  return admissionTransaction(db, async (tx) => {
+  return admissionTransaction(db, `${org}/${user}`, async (tx) => {
     if (!(await lockTenant(tx, org, user))) return 404;
     const canQueue = await fitsQueue(tx, org, 1);
-    const result = await tx.query<{ state: string }>(
+    const result = await tx.query<{
+      state: string;
+      attempt_count: number;
+      already_replayed: boolean;
+    }>(
       `WITH owned AS MATERIALIZED (
-       SELECT d.id, d.state FROM deliveries d JOIN memberships m ON m.organization_id = d.organization_id
+       SELECT d.id, d.state, d.attempt_count FROM deliveries d JOIN memberships m ON m.organization_id = d.organization_id
        WHERE d.id = $1 AND d.organization_id = $2 AND m.user_id = $3 AND m.role = 'owner'
        FOR UPDATE OF d
      ), replayed AS (
        UPDATE deliveries d SET state = 'pending', available_at = clock_timestamp(), cycle_start = d.attempt_count
-        FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter' AND $4::boolean
+        FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter'
+          AND owned.attempt_count = $5 AND $4::boolean
        RETURNING d.id, d.attempt_count
      ), audited AS (
        INSERT INTO delivery_replays (delivery_id, after_attempt, requested_by)
        SELECT id, attempt_count, $3 FROM replayed
-     ) SELECT state FROM owned`,
-      [id, org, user, canQueue],
+      ) SELECT state, attempt_count, EXISTS (
+          SELECT 1 FROM delivery_replays r WHERE r.delivery_id = owned.id AND r.after_attempt = $5
+        ) AS already_replayed FROM owned`,
+      [id, org, user, canQueue, afterAttempt],
     );
     const delivery = result.rows.at(0);
     if (!delivery) return 404;
-    return delivery.state === "dead_letter" ? (canQueue ? 202 : 429) : 409;
+    if (delivery.already_replayed) return 200;
+    if (
+      delivery.state !== "dead_letter" ||
+      delivery.attempt_count !== afterAttempt
+    )
+      return 409;
+    return canQueue ? 202 : 429;
   });
 }
