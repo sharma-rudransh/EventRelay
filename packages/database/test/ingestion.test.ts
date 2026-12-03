@@ -528,6 +528,150 @@ it("retries a lost response after its scheduled time and preserves the receiver'
   }
 }, 10000);
 
+it("respects receiver pacing across worker polls without letting a header extend the window", async () => {
+  await subscribe();
+  await publish("receiver-pacing");
+  const date = (
+    await db.query(
+      "SELECT date_trunc('second',now()) + interval '8 minutes' AS t",
+    )
+  ).rows[0].t as Date;
+  const farFuture = new Date(date.getTime() + 86_400_000).toUTCString();
+  const headers = [
+    "60",
+    date.toUTCString(),
+    "-1",
+    "9".repeat(100),
+    farFuture,
+    "60",
+  ];
+  const server = createServer((req, res) => {
+    req.resume();
+    res
+      .writeHead(headers.length === 6 ? 429 : 503, {
+        "Retry-After": headers.shift()!,
+      })
+      .end();
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const schedule = async () =>
+      (
+        await db.query(`SELECT d.state,available_at,retry_until,
+      extract(epoch FROM available_at-a.finished_at)::float8 AS seconds
+      FROM deliveries d JOIN delivery_attempts a ON a.delivery_id=d.id AND a.number=d.attempt_count`)
+      ).rows[0];
+    const makeDue = () => db.query("UPDATE deliveries SET available_at=now()");
+    expect(await deliverOne(db, url)).toBe(true);
+    const first = await schedule();
+    expect(first.state).toBe("retry_wait");
+    expect(first.seconds).toBeCloseTo(60, 1);
+    // A fresh process must read the persisted due time and deadline.
+    const pollFromNewProcess = async () => {
+      const child = await promisify(execFile)(
+        process.execPath,
+        [
+          fileURLToPath(new URL("./fixtures/drain-worker.ts", import.meta.url)),
+          url,
+        ],
+        { env: { ...process.env, PGOPTIONS: options }, timeout: 5000 },
+      );
+      return JSON.parse(child.stdout).processed;
+    };
+    expect(await pollFromNewProcess()).toBe(0);
+    expect(await schedule()).toEqual(first);
+    await makeDue();
+    expect(await pollFromNewProcess()).toBe(1);
+    expect((await schedule()).available_at).toEqual(date);
+    await makeDue();
+    await deliverOne(db, url);
+    const third = await schedule();
+    expect(third.state).toBe("retry_wait");
+    expect(third.seconds).toBeGreaterThan(1.9);
+    expect(third.seconds).toBeLessThanOrEqual(4);
+    for (let i = 0; i < 2; i++) {
+      await makeDue();
+      await deliverOne(db, url);
+      const capped = await schedule();
+      expect(capped.state).toBe("retry_wait");
+      expect(capped.seconds).toBeCloseTo(900, 1);
+    }
+    await db.query(
+      "UPDATE deliveries SET available_at=now(),retry_until=now()+interval '30 seconds'",
+    );
+    const remaining = (await schedule()).retry_until;
+    await deliverOne(db, url);
+    expect(await schedule()).toMatchObject({
+      state: "dead_letter",
+      retry_until: remaining,
+    });
+    expect(headers).toHaveLength(0);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 15000);
+
+it("keeps repeated temporary failures eligible within the window and caps ordinary waits at five minutes", async () => {
+  await subscribe();
+  const event = await publish("long-outage");
+  const {
+    rows: [initial],
+  } = await db.query(
+    `SELECT retry_until,
+    extract(epoch FROM retry_until-e.created_at)::float8 AS window_seconds
+    FROM deliveries d JOIN events e ON e.id=d.event_id WHERE event_id=$1`,
+    [event.id],
+  );
+  expect(initial.window_seconds).toBeCloseTo(7200, 0);
+  for (let n = 1; n <= 12; n++) {
+    const claim = (await claimDelivery(db))!;
+    expect(claim.cycle_attempt).toBe(n);
+    await finishDelivery(db, claim, null);
+    const {
+      rows: [next],
+    } = await db.query(
+      `SELECT state,retry_until,extract(epoch FROM available_at-finished_at)::float8 AS seconds
+      FROM deliveries JOIN delivery_attempts ON delivery_id=id WHERE id=$1 AND number=$2`,
+      [claim.id, n],
+    );
+    const cap = Math.min(2 ** (n - 1), 300);
+    expect(next.state).toBe("retry_wait");
+    expect(next.retry_until).toEqual(initial.retry_until);
+    expect(next.seconds).toBeGreaterThan(cap / 2 - 0.05);
+    expect(next.seconds).toBeLessThanOrEqual(cap);
+    await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+      claim.id,
+    ]);
+  }
+  // Time passes while the worker is stopped. Don't send a queued retry after expiry.
+  await db.query("UPDATE deliveries SET retry_until=now() WHERE event_id=$1", [
+    event.id,
+  ]);
+  expect(await claimDelivery(db)).toBeNull();
+  expect(
+    (await deliveryHistory(db, org, event.id!))!.deliveries[0],
+  ).toMatchObject({ state: "dead_letter" });
+  expect(
+    (await db.query("SELECT count(*)::int AS n FROM delivery_attempts")).rows[0]
+      .n,
+  ).toBe(12);
+});
+
+it("accepts a successful in-flight claim that outlives the retry window but still owns its lease", async () => {
+  await subscribe();
+  const event = await publish("in-flight");
+  const claim = (await claimDelivery(db))!;
+  await db.query("UPDATE deliveries SET retry_until=now() WHERE id=$1", [
+    claim.id,
+  ]);
+  expect(await finishDelivery(db, claim, 204)).toBe(true);
+  expect((await deliveryHistory(db, org, event.id!))?.deliveries).toMatchObject(
+    [{ state: "delivered" }],
+  );
+});
+
 it("enforces the HTTP deadline and schedules a retry for a silent receiver", async () => {
   await subscribe();
   const event = await publish("deadline");
@@ -550,10 +694,10 @@ it("enforces the HTTP deadline and schedules a retry for a silent receiver", asy
   }
 }, 10000);
 
-it("reports work after retiring the third expired lease so the worker polls again immediately", async () => {
+it("reclaims expired leases beyond three attempts and retires them when the retry window closes", async () => {
   await subscribe();
   const event = await publish("abandon-budget");
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
     const claim = (await claimDelivery(db))!;
     expect(claim.cycle_attempt).toBe(attempt);
     await db.query("UPDATE deliveries SET available_at = now() WHERE id = $1", [
@@ -561,6 +705,9 @@ it("reports work after retiring the third expired lease so the worker polls agai
     ]);
     expect(await finishDelivery(db, claim, 200)).toBe(false);
   }
+  await db.query("UPDATE deliveries SET retry_until=now() WHERE event_id=$1", [
+    event.id,
+  ]);
   await subscribe(other);
   const waiting = await publish("next-in-queue", other);
   expect(await deliverOne(db)).toBe(true);
@@ -572,7 +719,10 @@ it("reports work after retiring the third expired lease so the worker polls agai
     [
       {
         state: "dead_letter",
-        attempts: [1, 2, 3].map((number) => ({ number, outcome: "abandoned" })),
+        attempts: [1, 2, 3, 4].map((number) => ({
+          number,
+          outcome: "abandoned",
+        })),
       },
     ],
   );
@@ -629,6 +779,10 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
   await replay(1).expect(409);
   for (const [i, status] of [429, 503, 408].entries()) {
     const claim = i === 0 ? first : (await claimDelivery(db))!;
+    if (i === 2)
+      await db.query("UPDATE deliveries SET retry_until=now() WHERE id=$1", [
+        claim.id,
+      ]);
     expect(await finishDelivery(db, claim, status)).toBe(true);
     if (i < 2) {
       const timing = await db.query(
@@ -693,6 +847,19 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
   const backlog = await Promise.all(
     Array.from({ length: 4 }, (_, i) => publish("fill-" + i)),
   );
+  for (let i = 0; i < 64; i++) {
+    const queued = (await claimDelivery(db))!;
+    expect(await finishDelivery(db, queued, 503, false, "300")).toBe(true);
+  }
+  // Publishing now needs exactly one slot, the 65th.
+  await db.query(
+    "UPDATE endpoints SET enabled=false WHERE organization_id=$1 AND id<>(SELECT endpoint_id FROM deliveries WHERE id=$2)",
+    [org, first.id],
+  );
+  expect(await publish("over-capacity")).toMatchObject({
+    status: 429,
+    error: "delivery_queue_full",
+  });
   await replay().expect("Retry-After", "1").expect(429);
   expect(await history()).toEqual(before);
   await db.query(
@@ -708,6 +875,14 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
     cycle_attempt: 1,
   });
   expect(await finishDelivery(db, first, 204)).toBe(false);
+  const {
+    rows: [window],
+  } = await db.query(
+    "SELECT extract(epoch FROM retry_until-now())::float8 AS remaining FROM deliveries WHERE id=$1",
+    [first.id],
+  );
+  expect(window.remaining).toBeGreaterThan(7190);
+  expect(window.remaining).toBeLessThanOrEqual(7200);
   await finishDelivery(db, next, 425);
   await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
     first.id,
@@ -755,4 +930,42 @@ it("exhausts retries, restricts replay to the owning tenant's owner, and preserv
       )
     ).rows,
   ).toEqual([{ requested_by: owner.id }, { requested_by: owner.id }]);
+  // Expiry before the first send in a new cycle is terminal, but must
+  // not reuse the previous owner's replay decision or fabricate HTTP receipt.
+  const unsent = await publish("expired-before-claim");
+  await db.query("UPDATE deliveries SET retry_until=now() WHERE event_id=$1", [
+    unsent.id,
+  ]);
+  expect(await claimDelivery(db)).toBeNull();
+  const {
+    rows: [expired],
+  } = await db.query(
+    "SELECT d.id, a.number, a.outcome,a.http_status FROM deliveries d JOIN delivery_attempts a ON a.delivery_id=d.id WHERE event_id=$1 AND d.state='dead_letter'",
+    [unsent.id],
+  );
+  expect(expired).toMatchObject({
+    number: 1,
+    outcome: "abandoned",
+    http_status: null,
+  });
+  const expiredPath = path.replace(first.id, expired.id);
+  await owner.agent
+    .post(expiredPath)
+    .set(header)
+    .send({ afterAttempt: 1 })
+    .expect(202);
+  await db.query("UPDATE deliveries SET retry_until=now() WHERE id=$1", [
+    expired.id,
+  ]);
+  expect(await claimDelivery(db)).toBeNull();
+  await owner.agent
+    .post(expiredPath)
+    .set(header)
+    .send({ afterAttempt: 1 })
+    .expect(200);
+  await owner.agent
+    .post(expiredPath)
+    .set(header)
+    .send({ afterAttempt: 2 })
+    .expect(202);
 }, 15000);

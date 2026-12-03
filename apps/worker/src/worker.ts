@@ -20,6 +20,7 @@ export async function deliverOne(
   if (claim === null) return true;
   if (!claim) return false;
   let status: number | null = null;
+  let retryAfter: string | null = null;
   const blockedDestination = claim.url !== mockEndpoint;
   if (!blockedDestination) {
     try {
@@ -43,13 +44,14 @@ export async function deliverOne(
         body,
       });
       status = response.status;
+      retryAfter = response.headers.get("retry-after");
       if (status === 401) onUnauthorized?.();
       await response.body?.cancel();
     } catch {
       // Transport errors carry no HTTP status. Never persist the raw message or body.
     }
   }
-  await finishDelivery(db, claim, status, blockedDestination);
+  await finishDelivery(db, claim, status, blockedDestination, retryAfter);
   return true;
 }
 

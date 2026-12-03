@@ -48,7 +48,7 @@ it("can rerun the migrations concurrently", async () => {
   expect(await Promise.all([migrate(pool), migrate(pool)])).toEqual([[], []]);
 });
 
-it("upgrades a previously failed delivery without resending it or changing its attempts", async () => {
+it("preserves terminal history on upgrade and dates active retry windows from enqueue or the latest replay", async () => {
   const connection = await pool.connect();
   const schema = "upgrade_" + randomUUID().replaceAll("-", "");
   const apply = async (name: string) =>
@@ -102,6 +102,61 @@ it("upgrades a previously failed delivery without resending it or changing its a
       },
     ]);
     expect((await attempts()).rows).toEqual(before.rows);
+    await apply("006_tenant_admission.sql");
+    await apply("007_dashboard.sql");
+    await connection.query(
+      "UPDATE events SET created_at=now()-interval '3 hours' WHERE id=$1",
+      [event],
+    );
+    const queueLegacy = async (replayed: boolean) => {
+      const ep = await saveEndpoint(
+        connection,
+        organizationId,
+        "http://127.0.0.1:4000/webhooks",
+      );
+      const {
+        rows: [row],
+      } = await connection.query(
+        "INSERT INTO deliveries(organization_id,event_id,endpoint_id,attempt_count,cycle_start) VALUES($1,$2,$3,$4,$4) RETURNING id",
+        [organizationId, event, ep, replayed ? 1 : 0],
+      );
+      if (replayed) {
+        await connection.query(
+          "INSERT INTO delivery_attempts(delivery_id,number,outcome,http_status,finished_at) VALUES($1,1,'failed',410,now()-interval '3 hours')",
+          [row.id],
+        );
+        await connection.query(
+          "INSERT INTO delivery_replays(delivery_id,after_attempt,requested_at) VALUES($1,1,now()-interval '5 minutes')",
+          [row.id],
+        );
+      }
+      return row.id;
+    };
+    const pending = await queueLegacy(false);
+    const replayed = await queueLegacy(true);
+    await apply("008_retry_window.sql");
+    const {
+      rows: [check],
+    } = await connection.query(
+      `SELECT
+      (SELECT retry_until=now()-interval '1 hour' FROM deliveries WHERE id=$1) AS original,
+      (SELECT retry_until=now()+interval '115 minutes' FROM deliveries WHERE id=$2) AS replay,
+      (SELECT state FROM deliveries WHERE id=$3) AS terminal`,
+      [pending, replayed, delivery.rows[0].id],
+    );
+    expect(check).toEqual({
+      original: true,
+      replay: true,
+      terminal: "dead_letter",
+    });
+    expect(
+      (
+        await connection.query(
+          "SELECT * FROM delivery_attempts WHERE delivery_id=$1",
+          [delivery.rows[0].id],
+        )
+      ).rows,
+    ).toEqual(before.rows);
   } finally {
     await connection.query("ROLLBACK");
     connection.release();
