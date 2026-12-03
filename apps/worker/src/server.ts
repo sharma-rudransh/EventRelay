@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { pollHealthcheck } from "../../../packages/database/src/poll-health.ts";
 import { createPool } from "../../../packages/database/src/pool.ts";
 import { SigningNotReady, verifiedWorker } from "./worker.ts";
 import { signingKey } from "../../../packages/webhooks/signatures.ts";
@@ -18,10 +19,17 @@ const receiver =
     : undefined;
 let retryDelayMs = 500;
 const poll = verifiedWorker(db, receiver, key);
+// A successful empty poll is progress too. A responsive HTTP thread alone
+// cannot establish that a worker blocked on a database operation is polling.
+let lastPollMs = -Infinity;
+const health = receiver
+  ? pollHealthcheck(() => !stopping && performance.now() - lastPollMs < 30000)
+  : undefined;
 try {
   while (!stopping) {
     try {
       const delivered = await poll();
+      lastPollMs = performance.now();
       retryDelayMs = 500;
       if (!delivered && !stopping) await delay(500);
     } catch (error) {
@@ -36,5 +44,6 @@ try {
     }
   }
 } finally {
+  health?.close();
   await db.end();
 }

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { benchmark } from "./measure-deliveries.mjs";
 
 const count = Number(process.argv[2] ?? 90);
@@ -69,6 +70,59 @@ try {
     const body = await response.text();
     assert.match(body, path === "/" ? /EventRelay/ : /SIL OPEN FONT LICENSE/i);
   }
+  // Kill the Node child of the container init, not the container via Docker
+  // stop/kill: an operator stop deliberately suppresses automatic restart.
+  const worker = compose(["ps", "-q", "worker"], true);
+  assert.match(worker, /^[0-9a-f]{64}$/);
+  const inspectWorker = () =>
+    execFileSync(
+      "docker",
+      [
+        "inspect",
+        "--format",
+        "{{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+        worker,
+      ],
+      { encoding: "utf8", timeout: 10000 },
+    )
+      .trim()
+      .split(" ");
+  const [before, health] = inspectWorker();
+  assert.equal(health, "healthy");
+  try {
+    execFileSync(
+      "docker",
+      [
+        "exec",
+        worker,
+        "node",
+        "-e",
+        `const { readFileSync } = require('node:fs');
+     const pids = readFileSync('/proc/1/task/1/children','utf8').trim().split(/\\s+/);
+     const targets = pids.filter(pid => {
+       try { return readFileSync('/proc/'+pid+'/cmdline','utf8').split('\\0')[1] === 'apps/worker/src/server.ts'; }
+       catch { return false; }
+     });
+     require('node:assert/strict').equal(targets.length,1);
+     process.kill(Number(targets[0]),'SIGKILL');`,
+      ],
+      { timeout: 10000 },
+    );
+  } catch (error) {
+    // Container shutdown can also kill this exec after it signals the worker.
+    if (error.status !== 137) throw error;
+  }
+  const deadline = Date.now() + 45000;
+  while (true) {
+    const [count, status] = inspectWorker();
+    if (Number(count) > Number(before) && status === "healthy") break;
+    assert.ok(
+      Date.now() < deadline,
+      "Crashed worker did not restart and resume polling",
+    );
+    await delay(500);
+  }
+  console.log("Crashed worker restarted automatically and resumed polling.");
   const start = performance.now();
   execFileSync(
     process.execPath,

@@ -73,14 +73,35 @@ services:
       retries: 20
   worker:
     <<: *app
+    init: true
+    restart: unless-stopped
     command: ["node", "apps/worker/src/server.ts"]
     environment:
       <<: *db-env
       EVENTRELAY_COMPOSE: "1"
       WEBHOOK_SIGNING_KEY: ${WEBHOOK_SIGNING_KEY:-}
+    healthcheck: &poll-health
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 2
     depends_on:
       migrate: { condition: service_completed_successfully }
       receiver: { condition: service_healthy }
+  queue-monitor:
+    <<: *app
+    restart: unless-stopped
+    command: ["node", "packages/database/src/queue-monitor.ts"]
+    environment: *db-env
+    healthcheck: *poll-health
+    depends_on:
+      migrate: { condition: service_completed_successfully }
 
 volumes:
   postgres-data:
