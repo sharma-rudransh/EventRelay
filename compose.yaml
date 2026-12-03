@@ -28,11 +28,8 @@ services:
   migrate:
     <<: *app
     build: .
-    command:
-      ["node", "packages/database/src/migrate-cli.ts", "--provision-monitor"]
-    environment:
-      <<: *db-env
-      QUEUE_MONITOR_PASSWORD: ${QUEUE_MONITOR_PASSWORD:-}
+    command: ["node", "packages/database/src/migrate-cli.ts"]
+    environment: *db-env
     depends_on:
       db: { condition: service_healthy }
   api:
@@ -97,6 +94,14 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       receiver: { condition: service_healthy }
+  provision-monitor:
+    <<: *app
+    command: ["node", "packages/database/src/provision-monitor-cli.ts"]
+    environment:
+      <<: *db-env
+      QUEUE_MONITOR_PASSWORD: ${QUEUE_MONITOR_PASSWORD:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
   queue-monitor:
     <<: *app
     restart: unless-stopped
@@ -112,7 +117,7 @@ services:
       - monitor-state:/var/lib/eventrelay-monitor
     healthcheck: *poll-health
     depends_on:
-      migrate: { condition: service_completed_successfully }
+      provision-monitor: { condition: service_completed_successfully }
 
 volumes:
   postgres-data:

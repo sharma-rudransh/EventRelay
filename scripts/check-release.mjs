@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { benchmark } from "./measure-deliveries.mjs";
+import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
 
 const count = Number(process.argv[2] ?? 90);
 assert.ok(
@@ -44,23 +45,48 @@ await Promise.all(
     await once(server, "close");
   }),
 );
-function compose(args, capture = false) {
+function compose(args, capture = false, overrides = {}) {
   return execFileSync(
     "docker",
     ["compose", "-p", project, "--profile", "app", ...args],
     {
-      env,
+      env: { ...env, ...overrides },
       encoding: "utf8",
-      stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+      stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
       timeout: 600000,
     },
   )?.trim();
 }
 console.log("Release check using disposable Compose project", project);
 try {
+  // Exercise cold startup with just the monitor misconfigured.
+  assert.throws(() =>
+    compose(["up", "--build", "-d"], false, { QUEUE_MONITOR_PASSWORD: "" }),
+  );
+  const core = compose(["ps", "--status", "running", "--services"], true).split(
+    /\s+/,
+  );
+  assert.ok(
+    core.includes("api") && core.includes("worker"),
+    "Core services must start without the monitor",
+  );
+  assert.ok(!core.includes("queue-monitor"));
+  const readyBy = Date.now() + 30000;
+  while (!(await fetch(env.BETTER_AUTH_URL + "/ready").catch(() => null))?.ok) {
+    assert.ok(
+      Date.now() < readyBy,
+      "API did not become ready without the monitor",
+    );
+    await delay(300);
+  }
+  execFileSync(process.execPath, ["scripts/check-delivery.mjs"], {
+    env,
+    stdio: "inherit",
+    timeout: 30000,
+  });
+  console.log("API and worker delivered an event with monitor setup rejected.");
+  await checkMonitorProvisioning(env, compose);
   compose(["up", "--build", "--wait", "--wait-timeout", "120"]);
-  // Existing installations rerun provisioning on subsequent Compose upgrades.
-  compose(["run", "--rm", "--no-deps", "migrate"]);
   compose([
     "exec",
     "-T",
