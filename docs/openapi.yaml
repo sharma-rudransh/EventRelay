@@ -1,0 +1,948 @@
+openapi: 3.0.3
+info:
+  title: EventRelay API
+  version: 0.1.0
+  description: >-
+    Local delivery API, dashboard operations and the email session endpoints used by the console.
+    The controlled receiver is internal.
+servers:
+  - url: http://127.0.0.1:3000
+paths:
+  /health:
+    get:
+      summary: Check API liveness
+      security: []
+      responses:
+        "200":
+          description: API is running
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ok
+  /api/auth/sign-up/email:
+    post:
+      summary: Create an account and start a session
+      security: []
+      responses:
+        "200":
+          description: Better Auth session response
+        default:
+          description: Authentication request failed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+                - email
+                - password
+              properties:
+                name:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+  /api/auth/sign-in/email:
+    post:
+      summary: Sign in with email and password
+      security: []
+      responses:
+        "200":
+          description: Better Auth session response
+        default:
+          description: Authentication request failed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - password
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  format: password
+  /api/auth/sign-out:
+    post:
+      summary: End the current session
+      security:
+        - Session: []
+      responses:
+        "200":
+          description: Better Auth session response
+        default:
+          description: Authentication request failed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {}
+  /api/auth/get-session:
+    get:
+      summary: Read the current session
+      security:
+        - Session: []
+      responses:
+        "200":
+          description: Better Auth session response
+        default:
+          description: Authentication request failed
+  /v1/events:
+    post:
+      summary: Publish with an events:publish key
+      description: Send up to 64 KiB of uncompressed JSON. Reuse the original idempotency key when retrying.
+      security:
+        - BearerKey: []
+      responses:
+        "200":
+          description: Identical event already accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "202":
+          description: New event accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "409":
+          $ref: "#/components/responses/Status409"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+        "429":
+          $ref: "#/components/responses/Status429"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - type
+                - data
+              properties:
+                type:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                data:
+                  type: object
+                  additionalProperties: true
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9._:-]{1,128}$
+  /v1/events/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      summary: Read an event with an events:read key
+      security:
+        - BearerKey: []
+      responses:
+        "200":
+          description: Tenant event
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+  /v1/events/{id}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      summary: Read delivery and replay history with an events:read key
+      security:
+        - BearerKey: []
+      responses:
+        "200":
+          description: Delivery history
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - deliveries
+                properties:
+                  deliveries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Delivery"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+  /v1/organizations:
+    get:
+      summary: List your organizations
+      security:
+        - Session: []
+      responses:
+        "200":
+          description: Memberships
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Organization"
+        "401":
+          $ref: "#/components/responses/Status401"
+    post:
+      summary: Create an organization
+      security:
+        - Session: []
+      responses:
+        "201":
+          description: Organization created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/members:
+    parameters:
+      - $ref: "#/components/parameters/org"
+    post:
+      summary: Add a member as the owner
+      security:
+        - Session: []
+      responses:
+        "201":
+          description: Membership created
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - userId
+                  - role
+                properties:
+                  userId:
+                    type: string
+                  role:
+                    type: string
+                    enum:
+                      - member
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - userId
+              properties:
+                userId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/keys:
+    parameters:
+      - $ref: "#/components/parameters/org"
+    post:
+      summary: Issue a scoped API key as the owner
+      security:
+        - Session: []
+      responses:
+        "201":
+          description: Token returned once
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - id
+                  - token
+                  - scope
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  token:
+                    type: string
+                  scope:
+                    type: string
+                    enum:
+                      - events:read
+                      - events:publish
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+                - scope
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                scope:
+                  type: string
+                  enum:
+                    - events:read
+                    - events:publish
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/keys/{id}:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+    delete:
+      summary: Revoke an API key as the owner
+      security:
+        - Session: []
+      responses:
+        "204":
+          description: Key revoked
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/endpoints:
+    parameters:
+      - $ref: "#/components/parameters/org"
+    post:
+      summary: Subscribe the controlled receiver as the owner
+      security:
+        - Session: []
+      responses:
+        "201":
+          description: Subscription registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "409":
+          $ref: "#/components/responses/Status409"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+        "429":
+          $ref: "#/components/responses/Status429"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - type
+              properties:
+                type:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+              additionalProperties: false
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/endpoints/{id}:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+    patch:
+      summary: Pause or resume new deliveries as the owner
+      security:
+        - Session: []
+      responses:
+        "204":
+          description: Subscription updated
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+        "429":
+          $ref: "#/components/responses/Status429"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - enabled
+              properties:
+                enabled:
+                  type: boolean
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/lab:
+    parameters:
+      - $ref: "#/components/parameters/org"
+    post:
+      summary: Run a controlled delivery scenario as the owner
+      security:
+        - Session: []
+      responses:
+        "200":
+          description: Identical run already accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "202":
+          description: Lab event accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "409":
+          $ref: "#/components/responses/Status409"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+        "429":
+          $ref: "#/components/responses/Status429"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - endpoint
+                - requestId
+                - scenario
+              properties:
+                endpoint:
+                  type: string
+                  format: uuid
+                requestId:
+                  type: string
+                  format: uuid
+                scenario:
+                  type: string
+                  enum:
+                    - retry_once
+                    - reject
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/deliveries/{id}/replay:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+    post:
+      summary: Replay a dead letter as the owner
+      security:
+        - Session: []
+      responses:
+        "200":
+          description: Replay already accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "202":
+          description: Replay accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Id"
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "409":
+          $ref: "#/components/responses/Status409"
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+        "429":
+          $ref: "#/components/responses/Status429"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - afterAttempt
+              properties:
+                afterAttempt:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/dashboard:
+    parameters:
+      - $ref: "#/components/parameters/org"
+    get:
+      summary: Read the organization dashboard as a member
+      description: >-
+        Any member can read the full payload for a selected event in this organization, including
+        events outside the latest 24.
+      security:
+        - Session: []
+      responses:
+        "200":
+          description: Recent activity and the selected event
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Dashboard"
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "404":
+          $ref: "#/components/responses/Status404"
+      parameters:
+        - name: event
+          in: query
+          schema:
+            type: string
+            format: uuid
+components:
+  securitySchemes:
+    Session:
+      type: apiKey
+      in: cookie
+      name: better-auth.session_token
+      description: Session issued by the local HTTP sign-in or sign-up endpoint.
+    BearerKey:
+      type: http
+      scheme: bearer
+      description: Organization key issued with either events:read or events:publish scope.
+  parameters:
+    MutationHeader:
+      name: X-EventRelay-Request
+      in: header
+      required: true
+      schema:
+        type: string
+        enum:
+          - "1"
+    id:
+      name: id
+      in: path
+      required: true
+      description: Resource ID
+      schema:
+        type: string
+        format: uuid
+    org:
+      name: org
+      in: path
+      required: true
+      description: Organization ID
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Status400:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Status401:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Status403:
+      description: Wrong scope or missing mutation header
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Status404:
+      description: Resource unavailable to this caller
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Status409:
+      description: Request conflicts with existing state or capacity
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Status413:
+      description: Request body too large
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Status415:
+      description: Unsupported media type or encoding
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Status429:
+      description: Admission busy, rate limit or queue full
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+      headers:
+        Retry-After:
+          description: Seconds before retrying
+          schema:
+            type: integer
+  schemas:
+    Id:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
+          format: uuid
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+    Event:
+      type: object
+      required:
+        - id
+        - type
+        - data
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+    DeliveryState:
+      type: string
+      enum:
+        - pending
+        - processing
+        - retry_wait
+        - delivered
+        - dead_letter
+    Attempt:
+      type: object
+      required:
+        - number
+        - startedAt
+        - finishedAt
+        - outcome
+        - httpStatus
+      properties:
+        number:
+          type: integer
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        outcome:
+          type: string
+          nullable: true
+        httpStatus:
+          type: integer
+          nullable: true
+    Delivery:
+      type: object
+      required:
+        - id
+        - endpointId
+        - state
+        - nextAttemptAt
+        - replays
+        - attempts
+      properties:
+        id:
+          type: string
+          format: uuid
+        endpointId:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/DeliveryState"
+        nextAttemptAt:
+          type: string
+          format: date-time
+          nullable: true
+        replays:
+          type: array
+          items:
+            type: object
+            required:
+              - afterAttempt
+              - requestedAt
+            properties:
+              afterAttempt:
+                type: integer
+              requestedAt:
+                type: string
+                format: date-time
+        attempts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attempt"
+    Organization:
+      type: object
+      required:
+        - id
+        - name
+        - role
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        role:
+          type: string
+          enum:
+            - owner
+            - member
+    RecentEvent:
+      type: object
+      required:
+        - id
+        - type
+        - created_at
+        - delivered
+        - dead
+        - active
+        - total
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        delivered:
+          type: integer
+        dead:
+          type: integer
+        active:
+          type: integer
+        total:
+          type: integer
+    SnapshotDelivery:
+      type: object
+      required:
+        - id
+        - endpoint
+        - state
+        - count
+        - attempts
+      properties:
+        id:
+          type: string
+          format: uuid
+        endpoint:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/DeliveryState"
+        count:
+          type: integer
+        attempts:
+          type: array
+          items:
+            type: object
+            required:
+              - number
+              - outcome
+              - http_status
+              - started_at
+            properties:
+              number:
+                type: integer
+              outcome:
+                type: string
+                nullable: true
+              http_status:
+                type: integer
+                nullable: true
+              started_at:
+                type: string
+                format: date-time
+    Dashboard:
+      type: object
+      required:
+        - events
+        - endpoints
+        - detail
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecentEvent"
+        endpoints:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - type
+              - enabled
+            properties:
+              id:
+                type: string
+                format: uuid
+              type:
+                type: string
+              enabled:
+                type: boolean
+        detail:
+          type: object
+          required:
+            - id
+            - type
+            - data
+            - deliveries
+          properties:
+            id:
+              type: string
+              format: uuid
+            type:
+              type: string
+            data:
+              type: object
+              additionalProperties: true
+            deliveries:
+              type: array
+              items:
+                $ref: "#/components/schemas/SnapshotDelivery"
+          nullable: true
