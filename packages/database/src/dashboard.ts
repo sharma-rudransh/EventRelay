@@ -18,7 +18,7 @@ export async function setEndpointEnabled(
   });
 }
 
-// One snapshot across all panels. Limit both the event window and each attempt list.
+// Keep ORDER BY and LIMIT inside the tenant lookup so the recency index can stop at 24.
 export async function dashboard(
   db: Pool,
   org: string,
@@ -29,8 +29,10 @@ export async function dashboard(
     `WITH member AS MATERIALIZED (
       SELECT organization_id AS org FROM memberships WHERE organization_id=$1 AND user_id=$2
     ), recent AS MATERIALIZED (
-      SELECT e.id,e.type,e.created_at FROM events e JOIN member ON e.organization_id=member.org
-      ORDER BY e.created_at DESC,e.id DESC LIMIT 24
+      SELECT e.id,e.type,e.created_at FROM member CROSS JOIN LATERAL (
+        SELECT id,type,created_at FROM events WHERE organization_id=member.org
+        ORDER BY created_at DESC,id DESC LIMIT 24
+      ) e
     ), activity AS (
       SELECT r.*,count(d.id)::int AS total,
         count(*) FILTER (WHERE d.state='delivered')::int AS delivered,

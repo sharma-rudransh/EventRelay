@@ -68,3 +68,19 @@ On December 3, 2026, both runs used Docker Desktop Linux containers on Windows, 
 | Database restart to observed delivery     |                      4.31 s |                       4.24 s |
 
 The restart interval includes the Compose health wait and the history read. The original worker stayed running in both cases. The first burst fit within the tenant quota. In the second run each tenant published 61 events, and the three rate-limited requests waited one minute before succeeding. That wait is included in publish latency. Delivery latency starts after admission. Neither run establishes sustained capacity at 10,000 events.
+
+## Dashboard snapshot at growing event counts
+
+On December 3, 2026, we compared the full dashboard SQL from `be136d2` (migration 008) with the tenant-scoped ordered lookup (migration 009). We used PostgreSQL 18.7 in a disposable local Docker container. Two organizations owned 99% and 1% of events respectively, with one endpoint each. Every event had one successful delivery and one attempt. Batches of 128 event sequence numbers shared a timestamp to exercise the UUID tie-break.
+
+At each size we analyzed the tables, ran the original query, applied migration 009 to the same rows, then ran the revised query. Both used a valid member and the default event selection. The full snapshots matched for both tenants at all three sizes. Times below are PostgreSQL execution times from `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`, taking the median of five consecutive runs after a first sample.
+
+| Total events | 99% tenant before | 99% tenant after | 1% tenant before | 1% tenant after |
+| -----------: | ----------------: | ---------------: | ---------------: | --------------: |
+|       10,000 |          5.954 ms |         0.358 ms |         0.532 ms |        0.387 ms |
+|      100,000 |         47.282 ms |         0.454 ms |         1.469 ms |        0.460 ms |
+|    1,000,000 |        470.423 ms |         0.448 ms |         9.086 ms |        0.650 ms |
+
+At one million events the old plan read 990,000 or 10,000 event rows before selecting 24. The new plan read 24 index entries for each tenant. Total shared block accesses (hits plus reads for the entire query) fell from 15,168 to 117 for the larger tenant and from 10,120 to 137 for the smaller. For each million-event query variant and tenant, we also restarted PostgreSQL before the first sample. Those first executions went from 653.598 to 1.809 ms and from 73.093 to 2.786 ms, respectively. The host filesystem cache remained available. These measurements cover one database reader without concurrent publishing, HTTP overhead or browser rendering.
+
+Migration 009 builds the replacement index inside the migrator transaction, then drops the shorter index. The new index retains the organization and timestamp prefix used by publish admission. On a populated installation, schedule a maintenance window for the index build and allow disk space for both indexes until commit.
