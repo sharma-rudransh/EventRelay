@@ -77,6 +77,48 @@ afterAll(async () => {
   }
 });
 
+it("limits the dashboard to the newest 24 tenant events and resolves selected details independently", async () => {
+  const org = await newOrg(owner);
+  const otherOwner = (await register()).id;
+  const other = await newOrg(otherOwner);
+  const path = `/v1/organizations/${org}/dashboard`;
+  const empty = await client(owner).get(path).expect(200);
+  expect(empty.body).toEqual({ events: [], endpoints: [], detail: null });
+
+  const ids = Array.from({ length: 26 }, () => randomUUID());
+  await pool.query(
+    `INSERT INTO events(id,organization_id,type,data,created_at)
+     SELECT id,$1,'batch','{}',statement_timestamp()-interval '1 day'
+     FROM unnest($2::uuid[]) AS batch(id)`,
+    [org, ids],
+  );
+  const newest = await saveEvent(pool, org, "latest", { latest: true });
+  const foreign = await saveEvent(pool, other, "private", { private: true });
+  const ordered = ids.sort().reverse();
+  const expected = [newest, ...ordered.slice(0, 23)];
+  const latest = await client(owner).get(path).expect(200);
+  expect(latest.body.events.map((e: { id: string }) => e.id)).toEqual(expected);
+  expect(latest.body.detail).toMatchObject({
+    id: newest,
+    data: { latest: true },
+  });
+
+  const older = ordered[25];
+  const selected = await client(owner)
+    .get(path)
+    .query({ event: older })
+    .expect(200);
+  expect(selected.body.events).toEqual(latest.body.events);
+  expect(selected.body.detail.id).toBe(older);
+  const crossTenant = await client(owner)
+    .get(path)
+    .query({ event: foreign })
+    .expect(200);
+  expect(crossTenant.body.events).toEqual(latest.body.events);
+  expect(crossTenant.body.detail).toBeNull();
+  await client(otherOwner).get(path).query({ event: newest }).expect(404);
+});
+
 it("signs in with a password and invalidates the old cookie on sign-out", async () => {
   const { email, password, id } = await register();
   const agent = request.agent(app);
