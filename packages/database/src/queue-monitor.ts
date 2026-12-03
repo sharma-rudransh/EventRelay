@@ -3,30 +3,24 @@ import { createPool } from "./pool.ts";
 import { queueStatus } from "./queue-status.ts";
 import { pollHealthcheck } from "./poll-health.ts";
 import { monitorAlerts } from "./monitor-alerts.ts";
+import { sampleHealthyUntil } from "./monitor-health.ts";
 
 const db = createPool();
 const shutdown = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => shutdown.abort());
 }
-const reportSample = await monitorAlerts(
+const reportSample = monitorAlerts(
   process.env.QUEUE_MONITOR_STATE_DIR ?? "tmp/queue-monitor",
 );
-let healthy = false;
-let lastSampleMs = -Infinity;
-const health = pollHealthcheck(
-  () => healthy && performance.now() - lastSampleMs < 30000,
-);
+let healthyUntil = -Infinity;
+const health = pollHealthcheck(() => performance.now() < healthyUntil);
 try {
   while (!shutdown.signal.aborted) {
-    let age: number | null | undefined;
-    try {
-      age = (await queueStatus(db)).oldestDueAgeMs;
-    } catch {
-      age = undefined;
-    }
-    healthy = await reportSample(age);
-    lastSampleMs = performance.now();
+    healthyUntil = await sampleHealthyUntil(
+      () => queueStatus(db),
+      reportSample,
+    );
     await delay(5000, undefined, { signal: shutdown.signal }).catch((error) => {
       if (!shutdown.signal.aborted) throw error;
     });

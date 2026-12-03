@@ -1,36 +1,79 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 
 type State = { overdue: boolean; unavailable: boolean };
 
-export async function monitorAlerts(directory: string) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const file = join(directory, "alerts.json");
-  let state: State = { overdue: false, unavailable: false };
+async function readState(file: string): Promise<State> {
+  let raw;
   try {
-    const saved = JSON.parse(await readFile(file, "utf8"));
+    raw = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { overdue: false, unavailable: false };
+    throw error;
+  }
+  try {
+    const saved = JSON.parse(raw);
     if (
       typeof saved?.overdue !== "boolean" ||
       typeof saved.unavailable !== "boolean"
     )
-      throw Error("Invalid queue monitor alert state");
-    state = saved;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      throw Error("Invalid alert flags");
+    return { overdue: saved.overdue, unavailable: saved.unavailable };
+  } catch {
+    const backup = "alerts.invalid-" + randomUUID() + ".json";
+    await rename(file, join(dirname(file), backup));
+    console.warn(
+      `Queue alert history unavailable; preserved ${backup}. Earlier recoveries are unknown.`,
+    );
+    return { overdue: false, unavailable: false };
+  }
+}
+
+export function monitorAlerts(directory: string) {
+  const file = join(directory, "alerts.json");
+  let state: State = { overdue: false, unavailable: false };
+  let disk: State | undefined;
+  let storageFailed = false;
+  function storageFailure() {
+    if (!storageFailed)
+      console.warn("ALERT queue monitor state storage unavailable");
+    storageFailed = true;
   }
   async function save(next: State) {
+    if (!disk) return false;
     if (
-      next.overdue === state.overdue &&
-      next.unavailable === state.unavailable
+      next.overdue === disk.overdue &&
+      next.unavailable === disk.unavailable &&
+      !storageFailed
     )
-      return;
-    await writeFile(file + ".tmp", JSON.stringify(next), { mode: 0o600 });
-    await rename(file + ".tmp", file);
-    state = next;
+      return true;
+    try {
+      await writeFile(file + ".tmp", JSON.stringify(next), { mode: 0o600 });
+      await rename(file + ".tmp", file);
+      disk = next;
+      return true;
+    } catch {
+      storageFailure();
+      return false;
+    }
   }
   let first = true;
   // undefined means sampling failed; null is a successful, empty queue.
   return async (age: number | null | undefined) => {
+    if (!disk) {
+      try {
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        disk = await readState(file);
+        state = {
+          overdue: state.overdue || disk.overdue,
+          unavailable: state.unavailable || disk.unavailable,
+        };
+      } catch {
+        storageFailure();
+      }
+    }
     const previous = state;
     const unavailable = age === undefined;
     const overdue = unavailable
@@ -53,8 +96,13 @@ export async function monitorAlerts(directory: string) {
     )
       console.warn(`ALERT queue overdue: oldest due age ${age} ms`);
     if (!overdue && previous.overdue) console.info("CLEARED queue overdue");
-    await save({ overdue, unavailable });
+    const saved = await save({ overdue, unavailable });
+    state = { overdue, unavailable };
+    if (saved && storageFailed) {
+      console.info("Queue monitor state storage restored");
+      storageFailed = false;
+    }
     first = false;
-    return !unavailable && !overdue;
+    return saved && !unavailable && !overdue;
   };
 }
