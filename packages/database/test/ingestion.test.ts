@@ -659,6 +659,112 @@ it("keeps repeated temporary failures eligible within the window and caps ordina
   ).toBe(12);
 });
 
+it("releases an expired waiting retry on a full tenant's next publish without a worker sweep", async () => {
+  for (let i = 0; i < 16; i++) await subscribe();
+  for (let i = 0; i < 4; i++)
+    expect((await publish(`batch-${i}`)).status).toBe(202);
+  const victim = (await claimDelivery(db))!;
+  for (let i = 0; i < 64; i++) {
+    const claim = i === 0 ? victim : (await claimDelivery(db))!;
+    expect(await finishDelivery(db, claim, 503, false, "300")).toBe(true);
+  }
+  // One of those slots is now in-flight. Its retry window can end before its
+  // lease; publishers must leave the live claim for its worker to finish.
+  await db.query(
+    `UPDATE deliveries SET available_at=now() WHERE id=(
+    SELECT id FROM deliveries WHERE id<>$1 AND organization_id=$2 LIMIT 1)`,
+    [victim.id, org],
+  );
+  const live = (await claimDelivery(db))!;
+  await db.query("UPDATE deliveries SET retry_until=now() WHERE id=$1", [
+    live.id,
+  ]);
+  await subscribe(other);
+  expect((await publish("foreign", other)).status).toBe(202);
+  const foreign = (await claimDelivery(db))!;
+  expect(await finishDelivery(db, foreign, 503, false, "300")).toBe(true);
+  await db.query(
+    "UPDATE deliveries SET retry_until=now()-interval '1 minute',available_at=now() WHERE id=$1",
+    [foreign.id],
+  );
+  // One new publish needs just one slot. First prove that a valid waiting
+  // retry retains it. Then advance only the fixture to just before expiry.
+  await db.query(
+    `UPDATE endpoints SET enabled=false WHERE organization_id=$1
+    AND id<>(SELECT endpoint_id FROM deliveries WHERE id=$2)`,
+    [org, victim.id],
+  );
+  expect(await publish("needs-slot")).toMatchObject({
+    status: 429,
+    error: "delivery_queue_full",
+  });
+  await db.query(
+    `UPDATE deliveries SET available_at=now(),retry_until=now()+interval '100 milliseconds' WHERE id=$1`,
+    [victim.id],
+  );
+  await db.query(
+    `SELECT pg_sleep(greatest(0, extract(epoch FROM retry_until-clock_timestamp()))) FROM deliveries WHERE id=$1`,
+    [victim.id],
+  );
+  // A contending worker can already hold this row. Admission must not wait
+  // indefinitely or count the locked slot as free.
+  const holder = await db.connect();
+  const contender = new Pool({ options, statement_timeout: 2000 });
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SELECT id FROM deliveries WHERE id=$1 FOR UPDATE", [
+      victim.id,
+    ]);
+    expect(
+      await publishEvent(contender, org, "locked-slot", "order.created", {}),
+    ).toMatchObject({ status: 429, error: "delivery_queue_full" });
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+    await contender.end();
+  }
+  // No worker polls. Two publishers race for exactly one expired slot.
+  const results = await Promise.all([
+    publish("needs-slot"),
+    publish("also-needs-slot"),
+  ]);
+  expect(results.map((r) => r.status).sort()).toEqual([202, 429]);
+  expect(
+    (
+      await db.query(
+        `SELECT state, attempt_count, outcome,http_status FROM deliveries d
+    JOIN delivery_attempts a ON a.delivery_id=d.id AND a.number=d.attempt_count WHERE d.id=$1`,
+        [victim.id],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      state: "dead_letter",
+      attempt_count: 1,
+      outcome: "failed",
+      http_status: 503,
+    },
+  ]);
+  expect(
+    (
+      await db.query(
+        `SELECT state,count(*)::int AS count FROM deliveries WHERE organization_id=$1 GROUP BY state ORDER BY state`,
+        [org],
+      )
+    ).rows,
+  ).toEqual([
+    { state: "dead_letter", count: 1 },
+    { state: "pending", count: 1 },
+    { state: "processing", count: 1 },
+    { state: "retry_wait", count: 62 },
+  ]);
+  expect(
+    (await db.query("SELECT state FROM deliveries WHERE id=$1", [foreign.id]))
+      .rows[0].state,
+  ).toBe("retry_wait");
+  expect(await finishDelivery(db, live, 204)).toBe(true);
+}, 15000);
+
 it("accepts a successful in-flight claim that outlives the retry window but still owns its lease", async () => {
   await subscribe();
   const event = await publish("in-flight");

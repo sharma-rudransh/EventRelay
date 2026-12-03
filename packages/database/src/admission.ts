@@ -98,3 +98,22 @@ export async function fitsQueue(tx: PoolClient, org: string, added: number) {
   );
   return active.rows.length + added <= tenantLimits.activeDeliveries;
 }
+
+// Called with the tenant admission lock. Under pressure, retire only waiting
+// retries: their last attempt is already finished, and no worker owns a lease.
+export async function fitsPublishQueue(
+  tx: PoolClient,
+  org: string,
+  added: number,
+) {
+  if (await fitsQueue(tx, org, added)) return true;
+  const retired = await tx.query(
+    `WITH expired AS (
+       SELECT id FROM deliveries
+       WHERE organization_id=$1 AND state='retry_wait' AND retry_until <= statement_timestamp()
+       ORDER BY retry_until,id LIMIT $2 FOR UPDATE SKIP LOCKED
+     ) UPDATE deliveries d SET state='dead_letter' FROM expired WHERE d.id=expired.id`,
+    [org, added],
+  );
+  return !!retired.rowCount && fitsQueue(tx, org, added);
+}

@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import {
   admissionTransaction,
-  fitsQueue,
+  fitsPublishQueue,
   lockTenant,
   tenantLimits,
 } from "./admission.ts";
@@ -91,7 +91,7 @@ export async function publishEvent(
       );
       if (lab && !endpoints.rowCount)
         return { status: 404, error: "not_found" };
-      if (!(await fitsQueue(tx, org, endpoints.rows.length)))
+      if (!(await fitsPublishQueue(tx, org, endpoints.rows.length)))
         return { status: 429, error: "delivery_queue_full" };
       const inserted = await tx.query<{ id: string }>(
         "INSERT INTO events (organization_id,idempotency_key,type,data,created_at,lab_scenario) VALUES ($1,$2,$3,$4,clock_timestamp(),$5) RETURNING id",

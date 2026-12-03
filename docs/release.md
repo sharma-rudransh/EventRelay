@@ -17,13 +17,13 @@ With the `PG*` settings pointed at a disposable PostgreSQL 18 database, run `npm
 
 Each case must reach `delivered`, with the original delivery ID seen at the receiver and no replay in PostgreSQL. `offlineMs` measures the listener outage; `recoveryMs` measures time from listener restoration to the incoming webhook, including any remaining backoff. These are individual recovery observations, not worst-case guarantees or a throughput benchmark.
 
-Local observations with Node 24 and PostgreSQL 18, one delivery per row:
+Local observations with Node 24 and PostgreSQL 18, one delivery per outage per run. The repeat used the same Windows host and a fresh database. Times below are measured from listener restoration to receipt, not from enqueue:
 
-| Listener outage | Earlier three-attempt policy (`a151645`) | Time from restoration to receipt with the retry window | Attempts including success |
-| --------------- | ---------------------------------------- | -----------------------------------------------------: | -------------------------: |
-| 10 seconds      | Dead letter after 2.963 s                |                                                1.597 s |                          5 |
-| 60 seconds      | Dead letter after 2.223 s                |                                               28.085 s |                          8 |
-| 10 minutes      | Dead letter after 2.274 s                |                                               55.937 s |                         11 |
+| Listener outage | Earlier three-attempt policy (`a151645`) | First run (attempts) | Repeat (attempts) |
+| --------------- | ---------------------------------------- | -------------------: | ----------------: |
+| 10 seconds      | Dead letter after 2.963 s                |          1.597 s (5) |       2.639 s (5) |
+| 60 seconds      | Dead letter after 2.223 s                |         28.085 s (8) |      50.687 s (8) |
+| 10 minutes      | Dead letter after 2.274 s                |        55.937 s (11) |     45.311 s (11) |
 
 ## Reproduce the benchmark
 
