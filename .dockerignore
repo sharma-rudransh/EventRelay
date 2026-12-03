@@ -19,6 +19,9 @@
 !apps/dashboard/app/**
 !apps/dashboard/*.mjs
 !apps/dashboard/tsconfig.json
+!apps/dashboard/public/
+!apps/dashboard/public/licenses/
+!apps/dashboard/public/licenses/*.txt
 **/node_modules
 **/.next
 **/out

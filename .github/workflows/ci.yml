@@ -26,6 +26,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run format:check
+      - run: npm run check:openapi
       - run: npm run typecheck
       - run: npm test
       - name: Verify PostgreSQL persistence and end-to-end delivery
@@ -49,3 +50,5 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run test:browser
+      - name: Measure a small three-worker release run
+        run: npm run check:release -- 9

@@ -42,6 +42,7 @@ export async function checkWorkerRecovery(publish, verifyDelivery) {
     );
     assert.deepEqual(pending.rows, [{ state: "pending", attempt_count: 0 }]);
     const since = new Date().toISOString();
+    let restartStarted;
     try {
       await compose("stop", "db");
       const deadline = Date.now() + 15000;
@@ -60,13 +61,15 @@ export async function checkWorkerRecovery(publish, verifyDelivery) {
         await delay(250);
       }
     } finally {
+      restartStarted = performance.now();
       await compose("up", "--no-deps", "--wait", "--wait-timeout", "45", "db");
     }
     await verifyDelivery(event);
+    const observedMs = Math.round(performance.now() - restartStarted);
     assert.equal(await compose("ps", "-q", "worker"), worker);
     assert.equal(await identity(), before, "Worker restarted during recovery");
     console.log(
-      "The original worker delivered the queued event after PostgreSQL restarted.",
+      `The original worker delivered the queued event after PostgreSQL restarted. Database restart to observed delivery: ${observedMs} ms.`,
     );
   } finally {
     await lock.end();
