@@ -79,6 +79,15 @@ try {
     "Recovery scenario including setup and the controlled outage (s):",
     ((performance.now() - start) / 1000).toFixed(2),
   );
+  execFileSync(
+    process.execPath,
+    ["scripts/check-delivery.mjs", "--check-queue-progress"],
+    {
+      env,
+      stdio: "inherit",
+      timeout: 120000,
+    },
+  );
   compose(["up", "--no-deps", "--scale", "worker=3", "--wait", "worker"]);
   assert.equal(
     compose(["ps", "--status", "running", "-q", "worker"], true).split(/\s+/)

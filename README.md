@@ -47,6 +47,7 @@ Invoke-RestMethod http://127.0.0.1:4000/health
 | Request                                       | Expected result                                                           |
 | --------------------------------------------- | ------------------------------------------------------------------------- |
 | `GET /health` on port 3000                    | `200 {"status":"ok"}`                                                     |
+| `GET /ready` on port 3000                     | `200 {"status":"ready"}` or `503 {"status":"unavailable"}`                |
 | Signed `POST /webhooks` on port 4000          | `200 {"received":true,"type":"order.created"}` for an order.created event |
 | Missing, incorrect or expired signature       | 401                                                                       |
 | Signed malformed JSON or invalid event fields | 400                                                                       |
@@ -75,6 +76,16 @@ Each organization can register 16 subscriptions, accept 60 new events in a rolli
 Registration at capacity returns `409 subscription_limit`. A rate-limited publish returns `429 publish_rate_limited` with `Retry-After: 60`. A publish or owner replay that would exceed queue capacity returns `429 delivery_queue_full` with `Retry-After: 1`; retry with the same publish key after capacity frees up. These are admission limits, not dedicated worker slots or a latency guarantee.
 
 A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API process, at most one new publish per organization enters its transaction at a time. Up to 16 more wait for at most a second without holding database connections. Subscription and replay operations use a separate lane per organization and actor. A competing database tenant lock returns backpressure immediately, including across API processes. Retry a publish with its original idempotency key; settled publishes do not require an admission lock.
+
+### Check delivery health
+
+`/health` checks whether the API process responds. Docker checks `/ready` instead: it asks PostgreSQL for `SELECT 1` through the API's pool, with a one-second response budget. A `503` means the database could not be reached or queried in time. A `200` does not test writes, schema compatibility, the worker or the receiver.
+
+If publishes succeed but deliveries appear stuck, run `npm run --silent queue:status` with the operator's database settings. In Compose, use `docker compose exec -T api node packages/database/src/queue-status-cli.ts`. This read-only command reports one number for the whole installation; it is not a tenant API.
+
+- `{"oldestDueAgeMs":null}`: no delivery is due to be claimed right now. A scheduled retry or a live worker lease does not count. An empty queue cannot tell you whether a worker is running.
+- `{"oldestDueAgeMs":12000}`: the oldest claimable job became due 12 seconds ago, including jobs whose previous worker lease expired. Compare several samples; a growing age means work is waiting, not necessarily that the worker is stopped. Check `docker compose ps worker` and `docker compose logs worker`.
+- A database error prints `Queue status unavailable` and exits nonzero. This is different from an empty queue.
 
 ### Retries and dead letters
 

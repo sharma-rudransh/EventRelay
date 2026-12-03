@@ -26,6 +26,29 @@ paths:
                     type: string
                     enum:
                       - ok
+  /ready:
+    get:
+      summary: Check whether the API can query PostgreSQL
+      security: []
+      responses:
+        "200":
+          description: The API pool completed a database probe
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ready] }
+        "503":
+          description: The database probe failed or exceeded its deadline
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [unavailable] }
   /api/auth/sign-up/email:
     post:
       summary: Create an account and start a session
