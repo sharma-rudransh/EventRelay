@@ -111,15 +111,32 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
     await checkProbe("/ready", 200, "ready");
     await waitForMonitor(compose, since, "ALERT queue overdue:");
     await waitForHealth(monitor, "unhealthy");
+    // Leave both alerts open in the old process, then recover while it is offline.
+    try {
+      await compose("stop", "db");
+      await waitForMonitor(
+        compose,
+        since,
+        "ALERT queue monitoring unavailable",
+      );
+      await compose("stop", "queue-monitor");
+    } finally {
+      await compose("up", "--no-deps", "--wait", "--wait-timeout", "45", "db");
+    }
   } finally {
     await docker("start", worker);
   }
   await verifyDelivery(event);
   assert.equal(await oldestDueAgeMs(), null);
+  await compose("up", "-d", "--no-deps", "--force-recreate", "queue-monitor");
+  const replacement = await compose("ps", "-q", "queue-monitor");
+  assert.match(replacement, /^[0-9a-f]{64}$/);
+  assert.notEqual(replacement, monitor);
+  await waitForMonitor(compose, since, "Queue monitoring restored");
   await waitForMonitor(compose, since, "CLEARED queue overdue");
-  await waitForHealth(monitor, "healthy");
+  await waitForHealth(replacement, "healthy");
   console.log(
-    "Automatic overdue alert raised during the stop and cleared after delivery.",
+    "Replacement monitor reported database recovery and cleared the overdue alert after offline recovery.",
   );
   console.log(
     `Worker stopped: API ready; oldest due age ${ageBefore} -> ${ageAfter} ms. Worker restarted: original event delivered; no overdue work.`,

@@ -10,7 +10,9 @@ Use Node.js 24.20 or later in the 24.x line and its bundled npm. From the reposi
 npm.cmd ci
 ```
 
-For first-time setup, copy `.env.example` to `.env` and set a private `PGPASSWORD`. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` twice. Save one value as `BETTER_AUTH_SECRET` and the other as `WEBHOOK_SIGNING_KEY` in the ignored root `.env`. Keep them stable across restarts. Only the worker and controlled receiver need the webhook key. Use the same origin as `BETTER_AUTH_URL` when calling the API.
+For first-time setup, copy `.env.example` to `.env` and set a private `PGPASSWORD`. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` three times. Save a separate value for each of `BETTER_AUTH_SECRET`, `WEBHOOK_SIGNING_KEY` and `QUEUE_MONITOR_PASSWORD` in the ignored root `.env`. Keep them stable across restarts. Only the worker and controlled receiver need the webhook key. Use the same origin as `BETTER_AUTH_URL` when calling the API.
+
+When upgrading an existing Compose installation, add a fresh `QUEUE_MONITOR_PASSWORD` to its `.env` before starting the app profile. The migrator provisions the reserved login `eventrelay_queue_monitor` in the installation's PostgreSQL cluster and grants it SELECT on the queue-age view. To rotate its password, stop the app services, replace that value and start the profile again so the migrator and monitor use the new credential. Database-only native development does not need a monitor password.
 
 To run the complete stack, use `docker compose --profile app up --build -d`. Compose migrates PostgreSQL before starting the API and worker. The receiver is reachable inside the Compose network. Use `docker compose --profile app stop` to stop the services.
 
@@ -82,6 +84,8 @@ A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API 
 `/health` checks whether the API process responds. Docker checks `/ready` instead: it asks PostgreSQL for `SELECT 1` through the API's pool, with a one-second response budget. A `503` means the database could not be reached or queried in time. A `200` does not test writes, schema compatibility, the worker or the receiver.
 
 The Compose app starts an independent `queue-monitor`. Every five seconds it checks the oldest due delivery. At 30 seconds overdue it writes `ALERT queue overdue`; it writes `CLEARED queue overdue` once the oldest due age falls below the threshold. If PostgreSQL cannot be queried it reports `ALERT queue monitoring unavailable` instead. A failed query never clears an overdue alert. See `docker compose logs -f queue-monitor` for transitions or `docker compose ps` for current health. These are local alerts, with no external notification service.
+
+The monitor's login can read only the queue-age metric among the application tables and views. A single monitor keeps its two open-alert flags in the `monitor-state` volume. After a restart or container replacement it compares those flags with its first samples, including recovery that happened while it was offline. An active alert can be repeated after a restart. Keep the volume across upgrades; deleting it discards the alert history needed to report an earlier recovery.
 
 Docker automatically restarts a worker that exits unexpectedly. An intentional `docker compose stop worker` stays in effect until you start it. Each worker's health check requires a completed poll within the last 30 seconds; empty polls count. A hung worker can therefore become unhealthy without exiting. Docker reports that state but does not restart a still-running container solely for being unhealthy.
 

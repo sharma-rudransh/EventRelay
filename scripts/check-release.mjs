@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { once } from "node:events";
@@ -22,6 +23,7 @@ const env = {
   PGUSER: "eventrelay",
   PGDATABASE: "eventrelay",
   PGPASSWORD: secret(),
+  QUEUE_MONITOR_PASSWORD: secret(),
   BETTER_AUTH_SECRET: secret(),
   WEBHOOK_SIGNING_KEY: secret(),
 };
@@ -57,6 +59,20 @@ function compose(args, capture = false) {
 console.log("Release check using disposable Compose project", project);
 try {
   compose(["up", "--build", "--wait", "--wait-timeout", "120"]);
+  // Existing installations rerun provisioning on subsequent Compose upgrades.
+  compose(["run", "--rm", "--no-deps", "migrate"]);
+  compose([
+    "exec",
+    "-T",
+    "queue-monitor",
+    "node",
+    "--input-type=module",
+    "-e",
+    readFileSync(
+      new URL("./check-monitor-access.mjs", import.meta.url),
+      "utf8",
+    ),
+  ]);
   for (const path of [
     "/",
     "/licenses/ibm-plex-sans.txt",
