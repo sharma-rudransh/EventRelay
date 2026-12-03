@@ -81,6 +81,10 @@ A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API 
 
 `/health` checks whether the API process responds. Docker checks `/ready` instead: it asks PostgreSQL for `SELECT 1` through the API's pool, with a one-second response budget. A `503` means the database could not be reached or queried in time. A `200` does not test writes, schema compatibility, the worker or the receiver.
 
+The Compose app starts an independent `queue-monitor`. Every five seconds it checks the oldest due delivery. At 30 seconds overdue it writes `ALERT queue overdue`; it writes `CLEARED queue overdue` once the oldest due age falls below the threshold. If PostgreSQL cannot be queried it reports `ALERT queue monitoring unavailable` instead. A failed query never clears an overdue alert. See `docker compose logs -f queue-monitor` for transitions or `docker compose ps` for current health. These are local alerts, with no external notification service.
+
+Docker automatically restarts a worker that exits unexpectedly. An intentional `docker compose stop worker` stays in effect until you start it. Each worker's health check requires a completed poll within the last 30 seconds; empty polls count. A hung worker can therefore become unhealthy without exiting. Docker reports that state but does not restart a still-running container solely for being unhealthy.
+
 If publishes succeed but deliveries appear stuck, run `npm run --silent queue:status` with the operator's database settings. In Compose, use `docker compose exec -T api node packages/database/src/queue-status-cli.ts`. This read-only command reports one number for the whole installation; it is not a tenant API.
 
 - `{"oldestDueAgeMs":null}`: no delivery is due to be claimed right now. A scheduled retry or a live worker lease does not count. An empty queue cannot tell you whether a worker is running.

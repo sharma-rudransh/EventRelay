@@ -38,6 +38,36 @@ async function oldestDueAgeMs() {
   return JSON.parse(stdout).oldestDueAgeMs;
 }
 
+async function waitForMonitor(compose, since, message) {
+  const deadline = Date.now() + 45000;
+  while (
+    !(await compose("logs", "--since", since, "queue-monitor")).includes(
+      message,
+    )
+  ) {
+    assert.ok(
+      Date.now() < deadline,
+      `Missing automatic monitor event: ${message}`,
+    );
+    await delay(1000);
+  }
+}
+
+async function waitForHealth(container, expected, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (
+    (await docker(
+      "inspect",
+      "--format",
+      "{{.State.Health.Status}}",
+      container,
+    )) !== expected
+  ) {
+    assert.ok(Date.now() < deadline, `Expected Docker health: ${expected}`);
+    await delay(1000);
+  }
+}
+
 export async function checkStoppedWorker(publish, verifyDelivery) {
   // The release runner creates a unique project and binds both ports to loopback.
   // Never stop a worker selected solely by an inherited Compose project name.
@@ -63,6 +93,9 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
   );
   let event;
   let ageBefore, ageAfter;
+  const since = new Date().toISOString();
+  const monitor = await compose("ps", "-q", "queue-monitor");
+  await waitForHealth(monitor, "healthy");
   try {
     await docker("stop", worker);
     await checkProbe("/ready", 200, "ready");
@@ -76,11 +109,18 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
       "Due age did not grow while worker was stopped",
     );
     await checkProbe("/ready", 200, "ready");
+    await waitForMonitor(compose, since, "ALERT queue overdue:");
+    await waitForHealth(monitor, "unhealthy");
   } finally {
     await docker("start", worker);
   }
   await verifyDelivery(event);
   assert.equal(await oldestDueAgeMs(), null);
+  await waitForMonitor(compose, since, "CLEARED queue overdue");
+  await waitForHealth(monitor, "healthy");
+  console.log(
+    "Automatic overdue alert raised during the stop and cleared after delivery.",
+  );
   console.log(
     `Worker stopped: API ready; oldest due age ${ageBefore} -> ${ageAfter} ms. Worker restarted: original event delivered; no overdue work.`,
   );
@@ -135,6 +175,13 @@ export async function checkWorkerRecovery(publish, verifyDelivery) {
         );
         await delay(250);
       }
+      await waitForMonitor(
+        compose,
+        since,
+        "ALERT queue monitoring unavailable",
+      );
+      await waitForHealth(worker, "unhealthy", 50000);
+      assert.equal(await identity(), before, "Unhealthy worker was replaced");
     } finally {
       restartStarted = performance.now();
       await compose("up", "--no-deps", "--wait", "--wait-timeout", "45", "db");
@@ -142,6 +189,11 @@ export async function checkWorkerRecovery(publish, verifyDelivery) {
     await verifyDelivery(event);
     const observedMs = Math.round(performance.now() - restartStarted);
     await checkProbe("/ready", 200, "ready");
+    await waitForHealth(worker, "healthy");
+    await waitForMonitor(compose, since, "Queue monitoring restored");
+    console.log(
+      "Without PostgreSQL, the live worker became unhealthy and monitoring reported unavailable. Both recovered.",
+    );
     console.log(
       "PostgreSQL stopped: /health 200, /ready 503. PostgreSQL restored: /ready 200.",
     );
