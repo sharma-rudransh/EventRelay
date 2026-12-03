@@ -37,6 +37,8 @@ npm run check:release -- 90
 
 The runner creates a dedicated Compose project, fresh credentials, loopback ports and an empty database. It builds the dashboard, applies all migrations, and fetches the dashboard and bundled font licenses. It then publishes an event, verifies idempotency, interrupts the test database with work queued and checks that the original worker completes the delivery after recovery. The reported recovery scenario duration includes setup, the outage and the final history read.
 
+During the database outage, the runner checks that the API stays live (`/health` returns 200) but is not ready (`/ready` returns 503). Once PostgreSQL returns, `/ready` must recover to 200. In a separate check it stops only the worker, publishes a new event and samples `queue:status` twice. The API must remain ready while the oldest due age grows. Restarting the worker must deliver the event and leave no overdue work before the load phase starts.
+
 For the load phase, the runner starts three worker processes. Three k6 virtual users each publish sequentially to a separate organization with one subscription. Each synthetic event carries its sequence number. The runner checks PostgreSQL for one successful HTTP 200 attempt per expected organization and sequence. Missing, duplicate or dead-lettered deliveries fail the run. The runner removes its containers, network and volume at the end. The runner also removes its app image tag. Docker can reuse its build cache and downloaded base images.
 
 | Measurement          | Definition                                                                                                                                                                        |

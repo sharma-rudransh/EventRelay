@@ -10,11 +10,68 @@ async function docker(...args) {
   return stdout.trim();
 }
 
-export async function checkWorkerRecovery(publish, verifyDelivery) {
+function disposableCompose() {
   const project = process.env.COMPOSE_PROJECT_NAME;
   assert.ok(project, "Set COMPOSE_PROJECT_NAME to the disposable test stack");
-  const compose = (...args) =>
+  return (...args) =>
     docker("compose", "-p", project, "--profile", "app", ...args);
+}
+
+async function checkProbe(path, status, bodyStatus) {
+  const response = await fetch(
+    `http://127.0.0.1:${process.env.API_PORT ?? 3000}${path}`,
+    {
+      signal: AbortSignal.timeout(3000),
+    },
+  );
+  assert.equal(response.status, status, path);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { status: bodyStatus });
+}
+
+async function oldestDueAgeMs() {
+  const { stdout } = await exec(
+    process.execPath,
+    ["packages/database/src/queue-status-cli.ts"],
+    { timeout: 10000 },
+  );
+  return JSON.parse(stdout).oldestDueAgeMs;
+}
+
+export async function checkStoppedWorker(publish, verifyDelivery) {
+  const compose = disposableCompose();
+  assert.equal(
+    await oldestDueAgeMs(),
+    null,
+    "Expected an idle disposable queue",
+  );
+  await compose("stop", "worker");
+  let event;
+  let ageBefore, ageAfter;
+  try {
+    await checkProbe("/ready", 200, "ready");
+    event = await publish();
+    ageBefore = await oldestDueAgeMs();
+    assert.ok(Number.isFinite(ageBefore) && ageBefore >= 0);
+    await delay(750);
+    ageAfter = await oldestDueAgeMs();
+    assert.ok(
+      ageAfter >= ageBefore + 500,
+      "Due age did not grow while worker was stopped",
+    );
+    await checkProbe("/ready", 200, "ready");
+  } finally {
+    await compose("start", "worker");
+  }
+  await verifyDelivery(event);
+  assert.equal(await oldestDueAgeMs(), null);
+  console.log(
+    `Worker stopped: API ready; oldest due age ${ageBefore} -> ${ageAfter} ms. Worker restarted: original event delivered; no overdue work.`,
+  );
+}
+
+export async function checkWorkerRecovery(publish, verifyDelivery) {
+  const compose = disposableCompose();
   const worker = await compose("ps", "-q", "worker");
   assert.ok(worker, "Expected a running Compose worker");
   const identity = () =>
@@ -45,6 +102,8 @@ export async function checkWorkerRecovery(publish, verifyDelivery) {
     let restartStarted;
     try {
       await compose("stop", "db");
+      await checkProbe("/health", 200, "ok");
+      await checkProbe("/ready", 503, "unavailable");
       const deadline = Date.now() + 15000;
       while (true) {
         assert.equal(
@@ -66,6 +125,10 @@ export async function checkWorkerRecovery(publish, verifyDelivery) {
     }
     await verifyDelivery(event);
     const observedMs = Math.round(performance.now() - restartStarted);
+    await checkProbe("/ready", 200, "ready");
+    console.log(
+      "PostgreSQL stopped: /health 200, /ready 503. PostgreSQL restored: /ready 200.",
+    );
     assert.equal(await compose("ps", "-q", "worker"), worker);
     assert.equal(await identity(), before, "Worker restarted during recovery");
     console.log(

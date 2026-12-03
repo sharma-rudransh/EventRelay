@@ -23,6 +23,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --dir apps",
     "db:migrate": "node --env-file-if-exists=.env packages/database/src/migrate-cli.ts",
+    "queue:status": "node --env-file-if-exists=.env packages/database/src/queue-status-cli.ts",
     "test:db": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run --dir packages/database"
   },
   "devDependencies": {

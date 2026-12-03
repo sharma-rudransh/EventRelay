@@ -5,6 +5,7 @@ import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import type { Pool } from "pg";
 import { tenantRoutes } from "./tenants.ts";
 import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
+import { readinessProbe } from "./readiness.ts";
 
 export function createApp(database: Pool, baseURL: string, secret: string) {
   if (secret.length < 32)
@@ -24,6 +25,14 @@ export function createApp(database: Pool, baseURL: string, secret: string) {
 
   app.get("/health", (_req, res) => {
     res.set("Cache-Control", "no-store").json({ status: "ok" });
+  });
+  const checkReady = readinessProbe(database);
+  app.get("/ready", async (_req, res) => {
+    const ready = await checkReady();
+    res
+      .set("Cache-Control", "no-store")
+      .status(ready ? 200 : 503)
+      .json({ status: ready ? "ready" : "unavailable" });
   });
 
   app.all("/api/auth/*splat", toNodeHandler(auth));

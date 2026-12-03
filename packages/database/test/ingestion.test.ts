@@ -25,6 +25,7 @@ import {
 } from "../src/ingestion.ts";
 import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
+import { queueStatus } from "../src/queue-status.ts";
 
 const schema = "ingestion_" + randomUUID().replaceAll("-", "");
 const admin = createPool();
@@ -69,6 +70,66 @@ function publish(key: string, tenant = org) {
     paid: true,
   });
 }
+
+it("keeps liveness available and bounds readiness checks while the API pool is exhausted", async () => {
+  const small = new Pool({ options, max: 1, connectionTimeoutMillis: 5000 });
+  const app = createApp(
+    small,
+    "http://127.0.0.1:3000",
+    randomBytes(32).toString("hex"),
+  );
+  try {
+    const held = await small.connect();
+    try {
+      const burst = Promise.all(
+        Array.from({ length: 8 }, () =>
+          request(app)
+            .get("/ready")
+            .expect("Cache-Control", "no-store")
+            .expect(503, { status: "unavailable" }),
+        ),
+      );
+      await request(app).get("/health").expect(200, { status: "ok" });
+      await burst;
+      // The HTTP budget elapsed first. All callers shared one outstanding checkout.
+      expect(small.waitingCount).toBe(1);
+    } finally {
+      held.release();
+    }
+    await expect
+      .poll(async () => (await request(app).get("/ready")).status)
+      .toBe(200);
+  } finally {
+    await small.end();
+  }
+});
+
+it("reports age since work was due, including expired leases but not future retries or terminal work", async () => {
+  expect(await queueStatus(db)).toEqual({ oldestDueAgeMs: null });
+  await subscribe();
+  await publish("delayed");
+  const retry = (await claimDelivery(db))!;
+  await finishDelivery(db, retry, 503, false, "300");
+  await publish("lease");
+  const lease = (await claimDelivery(db))!;
+  expect(await queueStatus(db)).toEqual({ oldestDueAgeMs: null });
+  await db.query(
+    "UPDATE deliveries SET available_at=statement_timestamp()-interval '10 seconds' WHERE id=$1",
+    [retry.id],
+  );
+  expect((await queueStatus(db)).oldestDueAgeMs).toBeGreaterThanOrEqual(10000);
+  await db.query(
+    "UPDATE deliveries SET available_at=statement_timestamp()-interval '30 seconds' WHERE id=$1",
+    [lease.id],
+  );
+  expect((await queueStatus(db)).oldestDueAgeMs).toBeGreaterThanOrEqual(30000);
+  const reclaimed = (await claimDelivery(db))!;
+  expect(reclaimed.id).toBe(lease.id);
+  await finishDelivery(db, reclaimed, 410);
+  await finishDelivery(db, (await claimDelivery(db))!, 200);
+  await db.query("UPDATE deliveries SET available_at=now()-interval '1 day'");
+  expect(await queueStatus(db)).toEqual({ oldestDueAgeMs: null });
+});
 
 it("pauses before claiming with mismatched keys and checks again after a receiver key change", async () => {
   const mismatched = createReceiver(randomBytes(32));

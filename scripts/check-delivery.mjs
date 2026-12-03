@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { checkWorkerRecovery } from "./check-worker-recovery.mjs";
+import {
+  checkStoppedWorker,
+  checkWorkerRecovery,
+} from "./check-worker-recovery.mjs";
 
 const origin = `http://127.0.0.1:${process.env.API_PORT ?? 3000}`;
 async function post(path, body, expected, headers = {}) {
@@ -48,8 +51,8 @@ async function token(scope) {
 const publisher = await token("events:publish");
 const reader = await token("events:read");
 const body = { type: "smoke.check", data: { check: true } };
-const headers = { authorization: publisher, "Idempotency-Key": "smoke-1" };
-async function publish() {
+async function publish(key = "smoke-1") {
+  const headers = { authorization: publisher, "Idempotency-Key": key };
   const event = await (await post("/v1/events", body, 202, headers)).json();
   assert.deepEqual(
     await (await post("/v1/events", body, 200, headers)).json(),
@@ -88,6 +91,8 @@ async function verifyDelivery(event) {
 
 if (process.argv.includes("--check-worker-recovery")) {
   await checkWorkerRecovery(publish, verifyDelivery);
+} else if (process.argv.includes("--check-queue-progress")) {
+  await checkStoppedWorker(publish, verifyDelivery);
 } else {
   await verifyDelivery(await publish());
 }
