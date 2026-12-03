@@ -15,7 +15,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,3 +45,7 @@ jobs:
           docker compose --profile app up --build --wait --wait-timeout 90
           node scripts/check-delivery.mjs
           node scripts/check-delivery.mjs --check-worker-recovery
+      - name: Verify dashboard retry and disconnect recovery
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser

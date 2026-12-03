@@ -1,4 +1,5 @@
 import express, { type ErrorRequestHandler } from "express";
+import { fileURLToPath } from "node:url";
 import { betterAuth } from "better-auth";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import type { Pool } from "pg";
@@ -56,5 +57,10 @@ export function createApp(database: Pool, baseURL: string, secret: string) {
       .json({ error: status === 500 ? "internal_error" : "invalid_request" });
   };
   app.use(handleError);
+  app.use(
+    express.static(
+      fileURLToPath(new URL("../../dashboard/out/", import.meta.url)),
+    ),
+  );
   return app;
 }

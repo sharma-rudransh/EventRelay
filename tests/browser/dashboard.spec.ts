@@ -1,0 +1,467 @@
+import { randomUUID } from "node:crypto";
+import { test, expect, type APIRequestContext } from "@playwright/test";
+const headers = { "X-EventRelay-Request": "1" };
+const password = () => randomUUID() + randomUUID();
+async function account(client: APIRequestContext) {
+  const r = await client.post("/api/auth/sign-up/email", {
+    data: {
+      name: "Tester",
+      email: randomUUID() + "@example.test",
+      password: password(),
+    },
+  });
+  expect(r.status()).toBe(200);
+  return (await r.json()).user.id as string;
+}
+
+test("ordinary publishes cannot select lab behavior, and pausing a subscription preserves earlier deliveries", async ({
+  request,
+}) => {
+  await account(request);
+  const { id: org } = await (
+    await request.post("/v1/organizations", {
+      headers,
+      data: { name: "Publisher workspace" },
+    })
+  ).json();
+  const path = "/v1/organizations/" + org;
+  const { id: endpoint } = await (
+    await request.post(path + "/endpoints", {
+      headers,
+      data: { type: "lab.reject" },
+    })
+  ).json();
+  const key = await (
+    await request.post(path + "/keys", {
+      headers,
+      data: { name: "Test publisher", scope: "events:publish" },
+    })
+  ).json();
+  async function publish() {
+    const result = await request.post("/v1/events", {
+      headers: {
+        Authorization: "Bearer " + key.token,
+        "Idempotency-Key": randomUUID(),
+      },
+      data: {
+        type: "lab.reject",
+        lab: { scenario: "reject", attempt: 1 },
+        data: { lab: { scenario: "reject" } },
+      },
+    });
+    expect(result.status()).toBe(202);
+    return (await result.json()).id;
+  }
+  async function deliveries(event: string) {
+    const snapshot = await request.get(path + "/dashboard?event=" + event);
+    expect(snapshot.status()).toBe(200);
+    return (await snapshot.json()).detail.deliveries;
+  }
+  const first = await publish();
+  await expect
+    .poll(() => deliveries(first))
+    .toMatchObject([
+      { state: "delivered", count: 1, attempts: [{ http_status: 200 }] },
+    ]);
+  expect(
+    (
+      await request.patch(path + "/endpoints/" + endpoint, {
+        headers,
+        data: { enabled: false },
+      })
+    ).status(),
+  ).toBe(204);
+  expect(await deliveries(await publish())).toEqual([]);
+  expect(await deliveries(first)).toMatchObject([
+    { state: "delivered", count: 1 },
+  ]);
+});
+test("signed receiver fails, retries successfully, then the console catches up after a disconnect", async ({
+  page,
+  context,
+  playwright,
+  baseURL,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create an account" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Lab owner");
+  await page.getByLabel("Email").fill(randomUUID() + "@example.test");
+  await page.getByLabel("Password").fill(password());
+  await page
+    .getByRole("button", { name: "Create account", exact: true })
+    .click();
+  await page.getByLabel("Organization name").fill("Relay operations");
+  await page.getByRole("button", { name: "Create organization" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Waiting for the first event" }),
+  ).toBeVisible();
+  await expect(page.locator(".metric strong")).toHaveText(["0", "0", "0"]);
+  await expect(
+    page.getByText("No deliveries yet", { exact: true }),
+  ).toBeVisible();
+  const latest = page.getByRole("region", { name: "Latest events" });
+  await expect(
+    latest.getByText("Incoming events will appear here."),
+  ).toBeVisible();
+  await expect(latest.getByRole("button")).toHaveCount(0);
+  await page.screenshot({
+    path: test.info().outputPath("overview-empty.png"),
+    fullPage: true,
+  });
+  await page
+    .getByRole("button", { name: "Manage endpoints", exact: true })
+    .click();
+  await page.getByLabel("Event type").fill("order.created");
+  await page.getByRole("button", { name: "Add endpoint" }).click();
+  await page.getByRole("button", { name: "Pause order.created" }).click();
+  await page.getByRole("button", { name: "Resume order.created" }).click();
+  await page.getByRole("button", { name: "Failure Lab", exact: true }).click();
+  await page.getByRole("button", { name: "Run scenario" }).click();
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "Attempt 1" }),
+  ).toContainText("HTTP 503");
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "Attempt 2" }),
+  ).toContainText("HTTP 200");
+  for (const [status, color] of [
+    [503, "rgb(239, 68, 68)"],
+    [200, "rgb(16, 185, 129)"],
+  ] as const) {
+    const marker = page.getByText(`HTTP ${status}`, { exact: true });
+    await expect
+      .poll(() =>
+        marker.evaluate(
+          (el) => getComputedStyle(el, "::before").backgroundColor,
+        ),
+      )
+      .toBe(color);
+  }
+  await expect(page.getByText("delivered", { exact: true })).toBeVisible();
+  await page.screenshot({
+    path: test.info().outputPath("failure-lab.png"),
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Organization" }),
+  ).toHaveCount(0);
+  const [{ id: org }] = await (
+    await context.request.get("/v1/organizations")
+  ).json();
+  const path = "/v1/organizations/" + org;
+  const publisher = await playwright.request.newContext({
+    baseURL,
+    storageState: await context.storageState(),
+  });
+  try {
+    const initial = await (await publisher.get(path + "/dashboard")).json();
+    const first = initial.detail.id;
+    const navigation = await page.evaluate(() => performance.timeOrigin);
+    await context.setOffline(true);
+    await expect(page.getByRole("status")).toHaveText("Disconnected");
+    await expect(page.getByText(first, { exact: true })).toBeVisible();
+    const next = await publisher.post(path + "/lab", {
+      headers,
+      data: {
+        endpoint: initial.endpoints[0].id,
+        scenario: "reject",
+        requestId: randomUUID(),
+      },
+    });
+    expect(next.status()).toBe(202);
+    await expect(page.getByRole("button", { name: /lab\.reject/ })).toHaveCount(
+      0,
+    );
+    await context.setOffline(false);
+    await expect(page.getByRole("status")).toHaveText("Live");
+    await expect(page.getByText(first, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /lab\.reject/ }).click();
+    await expect(page.getByText("HTTP 410", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Replay delivery" }).click();
+    await expect(
+      page.getByRole("listitem").filter({ hasText: "Attempt 2" }),
+    ).toContainText("HTTP 410");
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(navigation);
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Dead letters need attention" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Inspect event" }).click();
+    await expect(
+      page.getByText("HTTP 410", { exact: true }).first(),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    for (const width of [1440, 1024, 768, 320, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(
+        page.getByRole("heading", { name: "Delivery overview" }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    }
+    await page.screenshot({
+      path: test.info().outputPath("overview-mobile.png"),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({
+      path: test.info().outputPath("overview-desktop.png"),
+      fullPage: true,
+    });
+    const nav = page.getByRole("navigation", { name: "Workspace" });
+    const expanded = (await nav.boundingBox())!;
+    await page.getByRole("button", { name: "Collapse sidebar" }).press("Enter");
+    const toggle = page.getByRole("button", { name: "Expand sidebar" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect
+      .poll(async () => (await nav.boundingBox())!.width)
+      .toBeLessThan(expanded.width / 2);
+    await nav.getByRole("button", { name: "Events", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Events", exact: true }),
+    ).toBeVisible();
+    await page.screenshot({
+      path: test.info().outputPath("sidebar-compact.png"),
+      fullPage: true,
+    });
+    await toggle.press("Enter");
+    await expect(
+      page.getByRole("button", { name: "Collapse sidebar" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      nav.getByRole("button", { name: "Events", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
+  } finally {
+    await publisher.dispose();
+  }
+});
+
+test("long organization names truncate and switching organizations works in both sidebar widths", async ({
+  page,
+}) => {
+  const client = page.context().request;
+  await account(client);
+  const names = [
+    "Delivery operations and customer integrations across all environments",
+    "Billing workspace",
+  ];
+  for (const name of names) {
+    expect(
+      (
+        await client.post("/v1/organizations", { headers, data: { name } })
+      ).status(),
+    ).toBe(201);
+  }
+  await page.goto("/");
+  const selector = page.getByRole("combobox", { name: "Organization" });
+  await expect(selector).toBeVisible();
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route(
+    "**/v1/organizations",
+    async (route) => {
+      await pending;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("status")).toHaveText(
+      "Connecting to EventRelay…",
+    );
+    await expect(page.locator(".entry-art, .sidebar")).toHaveCount(0);
+  } finally {
+    resume();
+  }
+  await selector.click();
+  await page.getByRole("option", { name: names[0] }).click();
+  const label = page.locator(".org-name");
+  await expect(label).toHaveText(names[0]);
+  await expect(label).toHaveCSS("text-overflow", "ellipsis");
+  expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  const orgCard = page.locator(".org-card");
+  const hint = () =>
+    orgCard.evaluate((el) => {
+      const style = getComputedStyle(el, "::after");
+      return style.content !== "none" && style.display !== "none";
+    });
+  await selector.hover();
+  await expect.poll(hint).toBe(false);
+  await expect(orgCard).toHaveCSS("border-top-width", "0px");
+  await page.keyboard.press("Escape");
+  await expect.poll(hint).toBe(false);
+  const selected = page.locator('#workspace-nav [aria-current="page"]');
+  await selector.click();
+  await expect(page.getByRole("option", { name: names[1] })).toBeVisible();
+  await expect.poll(hint).toBe(false);
+  await expect
+    .poll(() =>
+      selector.evaluate(
+        (el) => getComputedStyle(el, "::picker(select)").opacity,
+      ),
+    )
+    .toBe("1");
+  await page
+    .locator(".sidebar")
+    .screenshot({ path: test.info().outputPath("workspace-picker.png") });
+  await page.keyboard.press("Escape");
+  await expect(selector).toBeFocused();
+  const heading = page.getByRole("heading", { name: "Delivery overview" });
+  await heading.hover();
+  await selector.hover();
+  await expect.poll(hint).toBe(false);
+  await heading.hover();
+  await expect.poll(hint).toBe(false);
+  await expect(selected).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(selected.locator(".nav-icon")).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  const staysInside = await page
+    .getByRole("button", { name: "Collapse sidebar" })
+    .evaluate(async (button: HTMLButtonElement) => {
+      const sidebar = button.closest("aside")!;
+      const mark = sidebar.querySelector(".brand-symbol")!;
+      button.click();
+      await Promise.resolve();
+      mark.getBoundingClientRect();
+      const transitions = document.getAnimations();
+      transitions.forEach((a) => a.pause());
+      try {
+        return [0, 40, 80, 120, 155, 190, 250].every((ms) => {
+          transitions.forEach((a) => {
+            a.currentTime = ms;
+          });
+          const rail = sidebar.getBoundingClientRect();
+          const icon = mark.getBoundingClientRect();
+          return icon.left >= rail.left && icon.right <= rail.right;
+        });
+      } finally {
+        transitions.forEach((a) => a.play());
+      }
+    });
+  expect(staysInside).toBe(true);
+  await selector.click();
+  await page.getByRole("option", { name: names[1] }).click();
+  await expect(selector.locator("option:checked")).toHaveText(names[1]);
+  await expect(page.locator(".sidebar")).toHaveCSS("width", "52px");
+  const centerSpread = await page.locator(".sidebar").evaluate((rail) => {
+    const centers = Array.from(
+      rail.querySelectorAll(
+        ".brand-symbol, .rail-toggle svg, .org-mark, .nav-icon svg",
+      ),
+      (el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.x + rect.width / 2;
+      },
+    );
+    return Math.max(...centers) - Math.min(...centers);
+  });
+  expect(centerSpread).toBeLessThanOrEqual(0.5);
+  await expect(page.locator(".org-mark")).toHaveCSS("width", "32px");
+  await selector.hover();
+  await expect.poll(hint).toBe(true);
+  const logout = page.getByRole("button", { name: "Sign out" });
+  await logout.hover();
+  await expect.poll(hint).toBe(false);
+  await expect(logout).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(logout.locator(".nav-icon")).not.toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await expect(selected).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(selected.locator(".nav-icon")).toHaveCSS(
+    "background-color",
+    "rgb(2, 132, 199)",
+  );
+  await page.getByRole("button", { name: "Expand sidebar" }).press("Enter");
+  await expect(label).toHaveText(names[1]);
+});
+
+test("members can inspect the dashboard but only owners can change subscriptions or run the lab", async ({
+  request,
+  playwright,
+  baseURL,
+}) => {
+  await account(request);
+  const org = await (
+    await request.post("/v1/organizations", {
+      headers,
+      data: { name: "Private workspace" },
+    })
+  ).json();
+  const path = "/v1/organizations/" + org.id;
+  const ep = await (
+    await request.post(path + "/endpoints", {
+      headers,
+      data: { type: "private.event" },
+    })
+  ).json();
+  const peer = await playwright.request.newContext({ baseURL });
+  try {
+    expect((await peer.get(path + "/dashboard")).status()).toBe(401);
+    const user = await account(peer);
+    expect((await peer.get(path + "/dashboard")).status()).toBe(404);
+    expect(
+      (
+        await request.post(path + "/members", {
+          headers,
+          data: { userId: user },
+        })
+      ).status(),
+    ).toBe(201);
+    expect((await peer.get(path + "/dashboard")).status()).toBe(200);
+    expect(
+      (
+        await peer.patch(path + "/endpoints/" + ep.id, {
+          headers,
+          data: { enabled: false },
+        })
+      ).status(),
+    ).toBe(404);
+    const body = {
+      headers,
+      data: {
+        endpoint: ep.id,
+        scenario: "retry_once",
+        requestId: randomUUID(),
+      },
+    };
+    expect((await peer.post(path + "/lab", body)).status()).toBe(404);
+    const accepted = await request.post(path + "/lab", body);
+    expect(accepted.status()).toBe(202);
+    const { id: event } = await accepted.json();
+    const other = await (
+      await peer.post("/v1/organizations", {
+        headers,
+        data: { name: "Separate workspace" },
+      })
+    ).json();
+    const foreign = "/v1/organizations/" + other.id;
+    expect((await peer.post(foreign + "/lab", body)).status()).toBe(404);
+    expect(
+      await (await peer.get(foreign + "/dashboard?event=" + event)).json(),
+    ).toMatchObject({ detail: null, events: [], endpoints: [] });
+    expect((await request.post(path + "/lab", body)).status()).toBe(200);
+    await request.patch(path + "/endpoints/" + ep.id, {
+      headers,
+      data: { enabled: false },
+    });
+    expect(
+      (
+        await request.post(path + "/lab", {
+          headers,
+          data: { ...body.data, requestId: randomUUID() },
+        })
+      ).status(),
+    ).toBe(404);
+  } finally {
+    await peer.dispose();
+  }
+});

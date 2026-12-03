@@ -24,7 +24,13 @@ export async function deliverOne(
   if (!blockedDestination) {
     try {
       const body = Buffer.from(
-        JSON.stringify({ type: claim.type, data: claim.data }),
+        JSON.stringify({
+          type: claim.type,
+          data: claim.data,
+          ...(claim.lab_scenario && {
+            lab: { scenario: claim.lab_scenario, attempt: claim.attempt_count },
+          }),
+        }),
       );
       const response = await fetch(receiver, {
         method: "POST",

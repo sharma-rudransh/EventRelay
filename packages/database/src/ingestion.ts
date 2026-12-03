@@ -10,6 +10,7 @@ export const mockEndpoint = "http://127.0.0.1:4000/webhooks";
 
 type PublishResult =
   | { status: 200 | 202; id: string; error?: never }
+  | { status: 404; id?: never; error: "not_found" }
   | { status: 409; id?: never; error?: never }
   | {
       status: 429;
@@ -47,6 +48,7 @@ export async function publishEvent(
   key: string,
   type: string,
   data: Record<string, unknown>,
+  lab?: { owner: string; endpoint: string; scenario: "retry_once" | "reject" },
 ): Promise<PublishResult> {
   const args = [org, key, type, JSON.stringify(data)];
   async function settled(
@@ -61,35 +63,48 @@ export async function publishEvent(
         ? { status: 200, id: prior.rows[0].id }
         : { status: 409 };
   }
-  const existing = await settled(db);
+  const existing = !lab && (await settled(db));
   if (existing) return existing;
-  return admissionTransaction<PublishResult>(db, org, async (tx) => {
-    await lockTenant(tx, org);
-    const winner = await settled(tx);
-    if (winner) return winner;
-    const recent = await tx.query(
-      "SELECT 1 FROM events WHERE organization_id=$1 AND created_at > statement_timestamp() - interval '1 minute' LIMIT $2",
-      [org, tenantLimits.eventsPerMinute],
-    );
-    if (recent.rows.length >= tenantLimits.eventsPerMinute)
-      return { status: 429, error: "publish_rate_limited" };
-    const endpoints = await tx.query<{ id: string }>(
-      "SELECT id FROM endpoints WHERE organization_id=$1 AND event_type=$2 LIMIT $3",
-      [org, type, tenantLimits.activeDeliveries + 1],
-    );
-    if (!(await fitsQueue(tx, org, endpoints.rows.length)))
-      return { status: 429, error: "delivery_queue_full" };
-    const inserted = await tx.query<{ id: string }>(
-      "INSERT INTO events (organization_id,idempotency_key,type,data,created_at) VALUES ($1,$2,$3,$4,clock_timestamp()) RETURNING id",
-      args,
-    );
-    const id = inserted.rows[0].id;
-    await tx.query(
-      "INSERT INTO deliveries (organization_id,event_id,endpoint_id) SELECT $1,$2,unnest($3::uuid[])",
-      [org, id, endpoints.rows.map((ep) => ep.id)],
-    );
-    return { status: 202, id };
-  });
+  return admissionTransaction<PublishResult>(
+    db,
+    lab ? `${org}/${lab.owner}` : org,
+    async (tx) => {
+      if (!(await lockTenant(tx, org, lab?.owner)))
+        return { status: 404, error: "not_found" };
+      const winner = await settled(tx);
+      if (winner) return winner;
+      const recent = await tx.query(
+        "SELECT 1 FROM events WHERE organization_id=$1 AND created_at > statement_timestamp() - interval '1 minute' LIMIT $2",
+        [org, tenantLimits.eventsPerMinute],
+      );
+      if (recent.rows.length >= tenantLimits.eventsPerMinute)
+        return { status: 429, error: "publish_rate_limited" };
+      const endpoints = await tx.query<{ id: string }>(
+        "SELECT id FROM endpoints WHERE organization_id=$1 AND enabled AND (($4::uuid IS NULL AND event_type=$2) OR (id=$4 AND url=$5)) LIMIT $3",
+        [
+          org,
+          type,
+          tenantLimits.activeDeliveries + 1,
+          lab?.endpoint ?? null,
+          mockEndpoint,
+        ],
+      );
+      if (lab && !endpoints.rowCount)
+        return { status: 404, error: "not_found" };
+      if (!(await fitsQueue(tx, org, endpoints.rows.length)))
+        return { status: 429, error: "delivery_queue_full" };
+      const inserted = await tx.query<{ id: string }>(
+        "INSERT INTO events (organization_id,idempotency_key,type,data,created_at,lab_scenario) VALUES ($1,$2,$3,$4,clock_timestamp(),$5) RETURNING id",
+        [...args, lab?.scenario ?? null],
+      );
+      const id = inserted.rows[0].id;
+      await tx.query(
+        "INSERT INTO deliveries (organization_id,event_id,endpoint_id) SELECT $1,$2,unnest($3::uuid[])",
+        [org, id, endpoints.rows.map((ep) => ep.id)],
+      );
+      return { status: 202, id };
+    },
+  );
 }
 
 export async function deliveryHistory(db: Pool, org: string, event: string) {

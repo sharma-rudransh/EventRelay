@@ -1,3 +1,15 @@
+FROM node:24-bookworm-slim AS dashboard
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY package.json package-lock.json ./
+COPY apps/dashboard/package.json apps/dashboard/
+COPY apps/api/package.json apps/api/
+COPY apps/mock-receiver/package.json apps/mock-receiver/
+COPY packages/database/package.json packages/database/
+RUN npm ci --ignore-scripts
+COPY apps/dashboard ./apps/dashboard
+RUN npm run build:dashboard
+
 FROM node:24-bookworm-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -5,6 +17,9 @@ COPY apps/api/package.json apps/api/
 COPY apps/mock-receiver/package.json apps/mock-receiver/
 COPY packages/database/package.json packages/database/
 RUN npm ci --omit=dev --ignore-scripts
-COPY apps ./apps
+COPY apps/api/src ./apps/api/src
+COPY apps/mock-receiver/src ./apps/mock-receiver/src
+COPY apps/worker/src ./apps/worker/src
 COPY packages ./packages
+COPY --from=dashboard /app/apps/dashboard/out ./apps/dashboard/out
 USER node

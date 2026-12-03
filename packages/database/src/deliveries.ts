@@ -10,6 +10,7 @@ export interface Claim {
   cycle_attempt: number;
   url: string;
   type: string;
+  lab_scenario: "retry_once" | "reject" | null;
   data: Record<string, unknown>;
 }
 
@@ -34,7 +35,7 @@ export async function claimDelivery(db: Pool) {
      ), started AS (
        INSERT INTO delivery_attempts (delivery_id, number, started_at)
        SELECT id, attempt_count, clock_timestamp() FROM claimed WHERE state = 'processing'
-      ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt, ep.url, e.type, e.data
+      ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt, ep.url, e.type, e.data, e.lab_scenario
         FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id`,
     [maxAttempts],
   );

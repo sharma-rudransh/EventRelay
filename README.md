@@ -18,6 +18,18 @@ For native Node development, start only the database with `docker compose up --w
 
 ## Exercise the services
 
+### Delivery console and Failure Lab
+
+Open `http://127.0.0.1:3000/` after starting the Compose app profile. The API serves the built Next.js dashboard on the same origin as the session cookie. For native development, run `npm run build:dashboard` after frontend changes and start the API, receiver and worker as above.
+
+Sign in or create an account and organization. Open **Endpoints** and add a subscription such as `order.created`. Pausing a subscription excludes it from new deliveries. Previously queued deliveries keep their destination.
+
+In **Failure Lab**, select an active endpoint and run **Temporary failure**. The controlled receiver returns 503 on the first signed request and 200 on the retry. **Permanent rejection** returns 410 and produces a dead letter. Owners can run one scenario per request and replay a dead letter. Members can inspect events. Lab runs use the normal tenant rate and queue limits.
+
+**Overview** summarizes deliveries for the latest 24 events. **Events** shows the selected payload, delivery states and the latest six attempts per delivery. Disconnecting leaves the last snapshot on screen. Reconnecting fetches a fresh snapshot while keeping the selected event.
+
+To run the browser checks against a disposable running stack, run `npx playwright install chromium` and `npm run test:browser`. The tests create accounts, organizations and deliveries. Set `PLAYWRIGHT_BASE_URL` if the API uses a different origin, or `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome browser.
+
 An application-only downgrade across migration 005 is unsupported: pre-005 workers cannot process scheduled retries. Prefer a forward fix. If a downgrade across that boundary is unavoidable, stop publishers and workers and plan a coordinated restore of matching application code and a verified pre-upgrade database backup. A restore can discard newer events and attempt history; reconcile those changes before restarting traffic.
 
 ```powershell
