@@ -39,16 +39,32 @@ async function oldestDueAgeMs() {
 }
 
 export async function checkStoppedWorker(publish, verifyDelivery) {
+  // The release runner creates a unique project and binds both ports to loopback.
+  // Never stop a worker selected solely by an inherited Compose project name.
+  assert.match(
+    process.env.COMPOSE_PROJECT_NAME ?? "",
+    /^eventrelay-release-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    "Use npm run check:release for the stopped-worker drill",
+  );
   const compose = disposableCompose();
+  assert.equal(process.env.PGHOST, "127.0.0.1");
+  const [api, db, worker] = await Promise.all([
+    compose("port", "api", "3000"),
+    compose("port", "db", "5432"),
+    compose("ps", "--status", "running", "-q", "worker"),
+  ]);
+  assert.equal(api, `127.0.0.1:${process.env.API_PORT}`);
+  assert.equal(db, `127.0.0.1:${process.env.PGPORT}`);
+  assert.match(worker, /^[0-9a-f]{64}$/, "Expected one running release worker");
   assert.equal(
     await oldestDueAgeMs(),
     null,
     "Expected an idle disposable queue",
   );
-  await compose("stop", "worker");
   let event;
   let ageBefore, ageAfter;
   try {
+    await docker("stop", worker);
     await checkProbe("/ready", 200, "ready");
     event = await publish();
     ageBefore = await oldestDueAgeMs();
@@ -61,7 +77,7 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
     );
     await checkProbe("/ready", 200, "ready");
   } finally {
-    await compose("start", "worker");
+    await docker("start", worker);
   }
   await verifyDelivery(event);
   assert.equal(await oldestDueAgeMs(), null);
