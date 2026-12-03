@@ -22,4 +22,5 @@ COPY apps/mock-receiver/src ./apps/mock-receiver/src
 COPY apps/worker/src ./apps/worker/src
 COPY packages ./packages
 COPY --from=dashboard /app/apps/dashboard/out ./apps/dashboard/out
+RUN install -d -m 0700 -o node -g node /var/lib/eventrelay-monitor
 USER node

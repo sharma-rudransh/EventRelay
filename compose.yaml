@@ -94,14 +94,31 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       receiver: { condition: service_healthy }
+  provision-monitor:
+    <<: *app
+    command: ["node", "packages/database/src/provision-monitor-cli.ts"]
+    environment:
+      <<: *db-env
+      QUEUE_MONITOR_PASSWORD: ${QUEUE_MONITOR_PASSWORD:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
   queue-monitor:
     <<: *app
     restart: unless-stopped
     command: ["node", "packages/database/src/queue-monitor.ts"]
-    environment: *db-env
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${PGDATABASE:-eventrelay}
+      PGUSER: eventrelay_queue_monitor
+      PGPASSWORD: ${QUEUE_MONITOR_PASSWORD:-}
+      QUEUE_MONITOR_STATE_DIR: /var/lib/eventrelay-monitor
+    volumes:
+      - monitor-state:/var/lib/eventrelay-monitor
     healthcheck: *poll-health
     depends_on:
-      migrate: { condition: service_completed_successfully }
+      provision-monitor: { condition: service_completed_successfully }
 
 volumes:
   postgres-data:
+  monitor-state:
