@@ -78,15 +78,23 @@ A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API 
 
 ### Retries and dead letters
 
-The worker gives the receiver five seconds to respond. A 2xx response completes the delivery. A transport error, timeout, HTTP 408, 425, 429 or 5xx is retryable. PostgreSQL stores the next eligible time, and the delivery history shows it as `nextAttemptAt`. The delay is randomized between 0.5 and 1 second after the first attempt and between 1 and 2 seconds after the second. A worker can pick up a due retry after a restart.
+Each queued delivery has a **two-hour window** to start attempts. PostgreSQL stores the deadline and the next eligible time, shown as `nextAttemptAt` while waiting. Restarting a worker does not reset either time. A receiver outage can still fill the organization's 64 active delivery slots; a new publish that needs another slot receives `429 delivery_queue_full`.
 
-Each delivery gets up to three attempts. An expired worker lease counts toward that limit. When the budget runs out, the delivery enters `dead_letter`. Other HTTP responses, including redirects, and disallowed destinations go directly to `dead_letter`. Existing failed deliveries become dead letters when the migration runs.
+Waiting between retries holds a queue slot, not a worker. If a publish would overflow the queue, it can retire that organization's expired waiting retries and reuse their slots. It does not discard a retry that still has time left or take a slot from an in-flight request. The two-hour deadline is not an alarm: without worker activity or a new publish, an expired row may still appear active. A receiver that accepts a connection but never responds occupies a worker for up to the request timeout each time it is tried.
 
-To replay a dead letter, an organization owner sends `POST /v1/organizations/:org/deliveries/:id/replay` with their session cookie, `X-EventRelay-Request: 1`, and a JSON body such as `{"afterAttempt":3}`. Use the last attempt number from the delivery history when making the replay decision. Missing or invalid attempt numbers return `400`. A new replay returns `202`, keeps the IDs and history, and grants a fresh attempt budget.
+The worker gives the receiver five seconds to respond. A 2xx completes the delivery; a transport error, timeout, HTTP 408, 425, 429 or 5xx can be retried. The first wait is 0.5–1 second. The range doubles on each failure until it reaches 2.5–5 minutes. On retryable responses, `Retry-After` (whole seconds or a standard GMT HTTP date) can lengthen the wait to at most 15 minutes. Invalid or past values do not shorten ordinary backoff. If the next attempt cannot start before the deadline, the delivery goes to `dead_letter`. Permanent responses, including redirects, and disallowed destinations still stop immediately.
+
+A claim already in flight can finish after the two hours if its lease is still live. If no worker was available before the deadline, the next worker retires the expired delivery without sending HTTP. A cycle with no previous claim records that unsent claim as `abandoned`, with no HTTP status, so the owner has an attempt number to replay.
+
+To replay a dead letter, an organization owner sends `POST /v1/organizations/:org/deliveries/:id/replay` with their session cookie, `X-EventRelay-Request: 1`, and a JSON body such as `{"afterAttempt":3}`. Use the last attempt number from the delivery history when making the replay decision. Missing or invalid attempt numbers return `400`. A new replay returns `202`, keeps the IDs and history, and starts a fresh two-hour window.
 
 If the response is lost, retry with **the same attempt number**. A `200` confirms that replay was already accepted; it does not enqueue another delivery, even if the delivery has since failed again. A stale or inapplicable attempt with no accepted replay returns `409`. A new replay decision requires a fresh read of the dead letter. Members and owners of other organizations receive `404` for valid replay requests.
 
 If the receiver processes a webhook and its response is lost, EventRelay may send it again. Receivers that need to apply a change only once should deduplicate by the stable `X-EventRelay-Delivery-Id` across retries and manual replays.
+
+**Upgrading across migration 008:** Stop incoming API traffic, let in-flight requests finish, and stop all old API instances and workers before migrating. Apply 008, start the matching API and workers, then reopen traffic. Existing active deliveries keep a deadline based on their original event or latest replay. Terminal deliveries stay terminal.
+
+An old API can accept an owner replay without renewing its deadline. If that happened during a mixed-version rollout, repeating the same replay request only confirms the recorded decision. After the upgrade, read the delivery history; if the delivery was retired again, replay using its new last attempt number. For a rollback, pause traffic and stop both services again. Old workers revert to three attempts even if the new column is present. Prefer a forward fix; use a coordinated restore if the old policy and database state must both be restored.
 
 ### Run concurrent workers
 

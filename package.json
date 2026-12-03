@@ -12,6 +12,7 @@
   "scripts": {
     "check:openapi": "node scripts/check-openapi.mjs",
     "check:release": "node scripts/check-release.mjs",
+    "check:retry-outages": "node --env-file-if-exists=.env scripts/check-retry-outages.mjs",
     "build:dashboard": "npm run build --workspace @eventrelay/dashboard",
     "test:browser": "playwright test",
     "format": "prettier --ignore-path .gitignore --write .",
@@ -20,9 +21,9 @@
     "start:receiver": "npm run start --workspace @eventrelay/mock-receiver",
     "start:worker": "node --env-file-if-exists=.env apps/worker/src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run apps",
+    "test": "vitest run --dir apps",
     "db:migrate": "node --env-file-if-exists=.env packages/database/src/migrate-cli.ts",
-    "test:db": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run packages/database"
+    "test:db": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run --dir packages/database"
   },
   "devDependencies": {
     "@apidevtools/swagger-parser": "13.1.0",

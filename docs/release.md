@@ -11,6 +11,20 @@ Use the [local setup](../README.md#run-locally) and open the dashboard at <http:
 
 Use synthetic payloads for a shared screen or recording. Members can inspect the full payload of events in their organization. The demo binds the API and database to loopback and keeps the receiver inside Compose. Public hosting would require a persistent PostgreSQL volume, an always-running worker, HTTPS and a review of sign-up and data visibility.
 
+## Verify automatic recovery after a receiver outage
+
+With the `PG*` settings pointed at a disposable PostgreSQL 18 database, run `npm run check:retry-outages`. Allow about 10–15 minutes. Each case uses its own temporary schema, signing key and local receiver. The worker first verifies signing readiness, then the listener closes for 10, 60 or 600 seconds. The script queues one event per case and polls the real worker without moving clocks, changing scheduled times or replaying the event.
+
+Each case must reach `delivered`, with the original delivery ID seen at the receiver and no replay in PostgreSQL. `offlineMs` measures the listener outage; `recoveryMs` measures time from listener restoration to the incoming webhook, including any remaining backoff. These are individual recovery observations, not worst-case guarantees or a throughput benchmark.
+
+Local observations with Node 24 and PostgreSQL 18, one delivery per outage per run. The repeat used the same Windows host and a fresh database. Times below are measured from listener restoration to receipt, not from enqueue:
+
+| Listener outage | Earlier three-attempt policy (`a151645`) | First run (attempts) | Repeat (attempts) |
+| --------------- | ---------------------------------------- | -------------------: | ----------------: |
+| 10 seconds      | Dead letter after 2.963 s                |          1.597 s (5) |       2.639 s (5) |
+| 60 seconds      | Dead letter after 2.223 s                |         28.085 s (8) |      50.687 s (8) |
+| 10 minutes      | Dead letter after 2.274 s                |        55.937 s (11) |     45.311 s (11) |
+
 ## Reproduce the benchmark
 
 Use Node 24, Docker with Linux containers, and the locked npm dependencies. Start Docker and run these commands from the repository root. On Windows PowerShell, use `npm.cmd` if script execution is restricted.
