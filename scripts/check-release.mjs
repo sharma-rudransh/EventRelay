@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { benchmark } from "./measure-deliveries.mjs";
+import { checkApiDrain } from "./check-api-drain.mjs";
 import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
 
 const count = Number(process.argv[2] ?? 90);
@@ -143,57 +144,66 @@ try {
   }
   // Kill the Node child of the container init, not the container via Docker
   // stop/kill: an operator stop deliberately suppresses automatic restart.
-  const worker = compose(["ps", "-q", "worker"], true);
-  assert.match(worker, /^[0-9a-f]{64}$/);
-  const inspectWorker = () =>
-    execFileSync(
-      "docker",
-      [
-        "inspect",
-        "--format",
-        "{{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
-        worker,
-      ],
-      { encoding: "utf8", timeout: 10000 },
-    )
-      .trim()
-      .split(" ");
-  const [before, health] = inspectWorker();
-  assert.equal(health, "healthy");
-  try {
-    execFileSync(
-      "docker",
-      [
-        "exec",
-        worker,
-        "node",
-        "-e",
-        `const { readFileSync } = require('node:fs');
+  for (const [service, entry] of [
+    ["api", "apps/api/src/server.ts"],
+    ["receiver", "apps/mock-receiver/src/server.ts"],
+    ["worker", "apps/worker/src/server.ts"],
+  ]) {
+    const container = compose(["ps", "-q", service], true);
+    assert.match(container, /^[0-9a-f]{64}$/);
+    const inspectService = () =>
+      execFileSync(
+        "docker",
+        [
+          "inspect",
+          "--format",
+          "{{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+          container,
+        ],
+        { encoding: "utf8", timeout: 10000 },
+      )
+        .trim()
+        .split(" ");
+    const [before, health] = inspectService();
+    assert.equal(health, "healthy");
+    try {
+      execFileSync(
+        "docker",
+        [
+          "exec",
+          container,
+          "node",
+          "-e",
+          `const { readFileSync } = require('node:fs');
      const pids = readFileSync('/proc/1/task/1/children','utf8').trim().split(/\\s+/);
      const targets = pids.filter(pid => {
-       try { return readFileSync('/proc/'+pid+'/cmdline','utf8').split('\\0')[1] === 'apps/worker/src/server.ts'; }
+       try { return readFileSync('/proc/'+pid+'/cmdline','utf8').split('\\0')[1] === ${JSON.stringify(entry)}; }
        catch { return false; }
      });
      require('node:assert/strict').equal(targets.length,1);
      process.kill(Number(targets[0]),'SIGKILL');`,
-      ],
-      { timeout: 10000 },
+        ],
+        { timeout: 10000 },
+      );
+    } catch (error) {
+      // Container shutdown can also kill this exec after it signals the service.
+      if (error.status !== 137) throw error;
+    }
+    const deadline = Date.now() + 45000;
+    while (true) {
+      const [count, status] = inspectService();
+      if (Number(count) > Number(before) && status === "healthy") break;
+      assert.ok(
+        Date.now() < deadline,
+        `Crashed ${service} did not restart and become healthy`,
+      );
+      await delay(500);
+    }
+    console.log(
+      `Crashed ${service} restarted automatically and became healthy.`,
     );
-  } catch (error) {
-    // Container shutdown can also kill this exec after it signals the worker.
-    if (error.status !== 137) throw error;
   }
-  const deadline = Date.now() + 45000;
-  while (true) {
-    const [count, status] = inspectWorker();
-    if (Number(count) > Number(before) && status === "healthy") break;
-    assert.ok(
-      Date.now() < deadline,
-      "Crashed worker did not restart and resume polling",
-    );
-    await delay(500);
-  }
-  console.log("Crashed worker restarted automatically and resumed polling.");
+  await checkApiDrain(env, compose);
   const start = performance.now();
   execFileSync(
     process.execPath,
