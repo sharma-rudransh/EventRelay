@@ -58,6 +58,8 @@ function compose(args, capture = false, overrides = {}) {
     },
   )?.trim();
 }
+const controller = new AbortController();
+let summary;
 console.log("Release check using disposable Compose project", project);
 try {
   // Exercise cold startup with just the monitor misconfigured.
@@ -219,16 +221,10 @@ try {
       .length,
     3,
   );
-  const controller = new AbortController();
   const interrupt = () => controller.abort();
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
-  try {
-    await benchmark(env, count, controller.signal);
-  } finally {
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
-  }
+  summary = await benchmark(env, count, controller.signal);
 } finally {
   // The app image tag is unique to this run. Remove it after its containers.
   compose(["down", "--volumes"]);
@@ -242,3 +238,7 @@ try {
       stdio: "inherit",
     });
 }
+// Let a signal queued during synchronous Docker teardown reach its handler.
+await delay(0);
+controller.signal.throwIfAborted();
+console.log(JSON.stringify(summary, null, 2));

@@ -9,25 +9,31 @@ import { readFileSync } from "node:fs";
 const exec = promisify(execFile);
 export async function runK6(project, image, input, signal) {
   signal.throwIfAborted();
-  const id = execFileSync(
-    "docker",
-    [
-      "create",
-      "--name",
-      project + "-k6",
-      "-i",
-      "--network",
-      project + "_default",
-      image,
-      "run",
-      "--quiet",
-      "--no-color",
-      "--no-usage-report",
-      "-",
-    ],
-    { encoding: "utf8", timeout: 30000 },
-  ).trim();
+  // A create call can reach Docker even if the CLI never returns its ID.
+  // Scope recovery to this invocation, not a potentially competing name.
+  const owner = "eventrelay.benchmark-run=" + randomUUID();
   try {
+    const id = execFileSync(
+      "docker",
+      [
+        "create",
+        "--rm",
+        "--label",
+        owner,
+        "--name",
+        project + "-k6",
+        "-i",
+        "--network",
+        project + "_default",
+        image,
+        "run",
+        "--quiet",
+        "--no-color",
+        "--no-usage-report",
+        "-",
+      ],
+      { encoding: "utf8", timeout: 30000 },
+    ).trim();
     const result = exec("docker", ["start", "-ai", id], {
       encoding: "utf8",
       timeout: 66 * 60000,
@@ -39,8 +45,23 @@ export async function runK6(project, image, input, signal) {
     const { stdout } = await result;
     return JSON.parse(stdout);
   } finally {
-    // Killing the attached CLI alone does not reliably stop the container.
-    execFileSync("docker", ["rm", "-f", id], { timeout: 30000 });
+    // --rm covers normal exit. The attached CLI can die before k6 exits.
+    for (let attempt = 0; ; attempt++) {
+      const { stdout } = await exec(
+        "docker",
+        ["ps", "-aq", "--no-trunc", "--filter", "label=" + owner],
+        { timeout: 30000 },
+      );
+      const remaining = stdout.trim();
+      if (!remaining) break;
+      assert.match(remaining, /^[0-9a-f]{64}$/);
+      if (attempt === 2)
+        throw new Error(`Could not remove owned k6 container ${remaining}`);
+      // Auto-removal may race this request. Recheck ownership and existence.
+      await exec("docker", ["rm", "-f", remaining], { timeout: 30000 }).catch(
+        () => {},
+      );
+    }
   }
 }
 
@@ -52,7 +73,7 @@ export async function benchmark(env, count, signal) {
       method: "POST",
       headers: { origin, "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
     });
   const signup = await post("/api/auth/sign-up/email", {
     name: "Benchmark owner",
@@ -120,6 +141,7 @@ export async function benchmark(env, count, signal) {
     const ids = tenants.map((t) => t.id);
     const deadline = performance.now() + 60000;
     while (true) {
+      signal.throwIfAborted();
       const {
         rows: [result],
       } = await db.query(
@@ -130,9 +152,10 @@ export async function benchmark(env, count, signal) {
       assert.equal(result.dead, 0);
       if (result.done === count) break;
       assert.ok(performance.now() < deadline, "delivery drain timed out");
-      await delay(100);
+      await delay(100, undefined, { signal });
     }
     const elapsed = performance.now() - started;
+    signal.throwIfAborted();
     const { rows } = await db.query(
       `
       SELECT e.organization_id,e.data->>'sequence' AS sequence,a.http_status,a.outcome,
@@ -163,25 +186,20 @@ export async function benchmark(env, count, signal) {
       const at = (p) => round(sorted[Math.ceil(sorted.length * p) - 1]);
       return { p50: at(0.5), p95: at(0.95), p99: at(0.99) };
     }
-    console.log(
-      JSON.stringify(
-        {
-          events: count,
-          workers: 3,
-          tenants: 3,
-          attempts: rows.length,
-          http429: summary.http429,
-          publishSeconds: round(summary.publishSeconds),
-          totalSeconds: round(elapsed / 1000),
-          acceptedPerSecond: round(count / summary.publishSeconds),
-          deliveredPerSecond: round((count * 1000) / elapsed),
-          publishMs: summary.publishMs,
-          deliveryMs: percentiles(rows.map((r) => r.ms)),
-        },
-        null,
-        2,
-      ),
-    );
+    signal.throwIfAborted();
+    return {
+      events: count,
+      workers: 3,
+      tenants: 3,
+      attempts: rows.length,
+      http429: summary.http429,
+      publishSeconds: round(summary.publishSeconds),
+      totalSeconds: round(elapsed / 1000),
+      acceptedPerSecond: round(count / summary.publishSeconds),
+      deliveredPerSecond: round((count * 1000) / elapsed),
+      publishMs: summary.publishMs,
+      deliveryMs: percentiles(rows.map((r) => r.ms)),
+    };
   } finally {
     await db.end();
   }
