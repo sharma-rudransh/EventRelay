@@ -1,6 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
@@ -34,7 +38,8 @@ const db = new Pool({ options, max: 5, connectionTimeoutMillis: 5000 });
 const org = randomUUID();
 const other = randomUUID();
 const key = randomBytes(32);
-const receiver = createReceiver(key);
+const receiptDb = new DatabaseSync(":memory:");
+const receiver = createReceiver(key, receiptDb);
 beforeAll(async () => {
   process.env.WEBHOOK_SIGNING_KEY = key.toString("hex");
   await admin.query("CREATE SCHEMA " + schema);
@@ -50,6 +55,7 @@ beforeEach(async () => {
   );
 });
 afterAll(async () => {
+  receiptDb.close();
   await db.end();
   try {
     await admin.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
@@ -132,7 +138,7 @@ it("reports age since work was due, including expired leases but not future retr
 });
 
 it("pauses before claiming with mismatched keys and checks again after a receiver key change", async () => {
-  const mismatched = createReceiver(randomBytes(32));
+  const mismatched = createReceiver(randomBytes(32), receiptDb);
   let destination = mismatched;
   const server = createServer((req, res) => destination(req, res)).listen(
     0,
@@ -586,6 +592,68 @@ it("retries a lost response after its scheduled time and preserves the receiver'
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 10000);
+
+it("applies one durable receiver effect when the first acknowledgement is lost", async () => {
+  await subscribe();
+  const event = await publish("receiver-commit-lost-ack");
+  const dir = await mkdtemp(join(tmpdir(), "eventrelay-receipts-"));
+  const file = join(dir, "receipts.sqlite");
+  let store = new DatabaseSync(file);
+  let app = createReceiver(key, store);
+  const ids: string[] = [];
+  const server = createServer((req, res) => {
+    ids.push(String(req.headers["x-eventrelay-delivery-id"]));
+    if (ids.length === 1) {
+      // Drop the real receiver's acknowledgement at the transport boundary,
+      // after its transaction but before headers or body reach the worker.
+      res.end = () => {
+        res.destroy();
+        return res;
+      };
+    }
+    app(req, res);
+  }).listen(0, "127.0.0.1");
+  const count = () =>
+    store
+      .prepare("SELECT accepted FROM event_counts WHERE event_type=?")
+      .get("order.created");
+  try {
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks`;
+    expect(await deliverOne(db, url, key)).toBe(true);
+    expect(count()).toEqual({ accepted: 1 });
+    expect(
+      (await deliveryHistory(db, org, event.id!))?.deliveries,
+    ).toMatchObject([
+      { state: "retry_wait", attempts: [{ number: 1, httpStatus: null }] },
+    ]);
+    store.close();
+    store = new DatabaseSync(file);
+    app = createReceiver(key, store);
+    await expect
+      .poll(() => deliverOne(db, url, key), { timeout: 4000, interval: 50 })
+      .toBe(true);
+    expect(
+      (await deliveryHistory(db, org, event.id!))?.deliveries,
+    ).toMatchObject([
+      {
+        id: ids[0],
+        state: "delivered",
+        attempts: [
+          { number: 1, httpStatus: null },
+          { number: 2, httpStatus: 200 },
+        ],
+      },
+    ]);
+    expect(ids).toEqual([expect.any(String), ids[0]]);
+    expect(count()).toEqual({ accepted: 1 });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+    await rm(dir, { recursive: true, force: true });
   }
 }, 10000);
 

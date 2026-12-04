@@ -1,6 +1,8 @@
 import express, { type ErrorRequestHandler } from "express";
 import { z } from "zod";
 import { verifySignature } from "../../../packages/webhooks/signatures.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { receiverReceipts } from "./receipts.ts";
 
 const eventSchema = z.object({
   type: z.string().trim().min(1).max(128),
@@ -13,7 +15,8 @@ const eventSchema = z.object({
     .optional(),
 });
 
-export function createReceiver(key: Buffer) {
+export function createReceiver(key: Buffer, db: DatabaseSync) {
+  const receipts = receiverReceipts(db);
   const app = express();
   app.disable("x-powered-by");
   app.get("/health", (_req, res) => {
@@ -56,14 +59,22 @@ export function createReceiver(key: Buffer) {
         res.status(400).json({ error: "invalid_event" });
         return;
       }
-      const lab = event.data.lab;
-      if (
-        lab?.scenario === "reject" ||
-        (lab?.scenario === "retry_once" && lab.attempt === 1)
-      ) {
-        res
-          .status(lab.scenario === "reject" ? 410 : 503)
-          .json({ error: "lab_failure" });
+      const id = req.get("x-eventrelay-delivery-id")!.toLowerCase();
+      try {
+        const lab = event.data.lab;
+        if (
+          (lab?.scenario === "reject" ||
+            (lab?.scenario === "retry_once" && lab.attempt === 1)) &&
+          !receipts.has(id)
+        ) {
+          res
+            .status(lab.scenario === "reject" ? 410 : 503)
+            .json({ error: "lab_failure" });
+          return;
+        }
+        receipts.accept(id, event.data.type);
+      } catch {
+        res.status(503).json({ error: "receiver_storage_unavailable" });
         return;
       }
       res.status(200).json({ received: true, type: event.data.type });
