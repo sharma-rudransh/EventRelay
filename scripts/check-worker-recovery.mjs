@@ -68,13 +68,12 @@ async function waitForHealth(container, expected, timeoutMs = 20000) {
   }
 }
 
-export async function checkStoppedWorker(publish, verifyDelivery) {
-  // The release runner creates a unique project and binds both ports to loopback.
-  // Never stop a worker selected solely by an inherited Compose project name.
+export async function acquireDrill() {
+  // Establish target and exclusive ownership before the first HTTP mutation.
   assert.match(
     process.env.COMPOSE_PROJECT_NAME ?? "",
     /^eventrelay-release-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    "Use npm run check:release for the stopped-worker drill",
+    "Use npm run check:release for recovery drills",
   );
   const compose = disposableCompose();
   assert.equal(process.env.PGHOST, "127.0.0.1");
@@ -83,9 +82,36 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
     compose("port", "db", "5432"),
     compose("ps", "--status", "running", "-q", "worker"),
   ]);
-  assert.equal(api, `127.0.0.1:${process.env.API_PORT}`);
+  assert.equal(api, `127.0.0.1:${process.env.API_PORT ?? 3000}`);
   assert.equal(db, `127.0.0.1:${process.env.PGPORT}`);
   assert.match(worker, /^[0-9a-f]{64}$/, "Expected one running release worker");
+  // A second Compose build may have moved the local tag since worker startup.
+  const image = await docker(
+    "inspect",
+    "--format",
+    "{{.Config.Image}}",
+    worker,
+  );
+  // A stopped, named container is an atomic mutex shared by all callers on
+  // this Docker engine. It survives the deliberate database/monitor outages.
+  const lock = await docker(
+    "create",
+    "--pull=never",
+    "--name",
+    process.env.COMPOSE_PROJECT_NAME + "-drill-lock",
+    "--network",
+    "none",
+    image,
+    "true",
+  );
+  return { compose, worker, release: () => docker("rm", lock) };
+}
+
+export async function checkStoppedWorker(
+  { compose, worker },
+  publish,
+  verifyDelivery,
+) {
   assert.equal(
     await oldestDueAgeMs(),
     null,
@@ -143,10 +169,11 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
   );
 }
 
-export async function checkWorkerRecovery(publish, verifyDelivery) {
-  const compose = disposableCompose();
-  const worker = await compose("ps", "-q", "worker");
-  assert.ok(worker, "Expected a running Compose worker");
+export async function checkWorkerRecovery(
+  { compose, worker },
+  publish,
+  verifyDelivery,
+) {
   const identity = () =>
     docker(
       "inspect",

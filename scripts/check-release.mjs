@@ -219,7 +219,16 @@ try {
       .length,
     3,
   );
-  await benchmark(env, count);
+  const controller = new AbortController();
+  const interrupt = () => controller.abort();
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  try {
+    await benchmark(env, count, controller.signal);
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+  }
 } finally {
   // The app image tag is unique to this run. Remove it after its containers.
   compose(["down", "--volumes"]);

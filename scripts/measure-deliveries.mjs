@@ -2,10 +2,50 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { readFileSync } from "node:fs";
 
-export async function benchmark(env, count) {
+const exec = promisify(execFile);
+export async function runK6(project, image, input, signal) {
+  signal.throwIfAborted();
+  const id = execFileSync(
+    "docker",
+    [
+      "create",
+      "--name",
+      project + "-k6",
+      "-i",
+      "--network",
+      project + "_default",
+      image,
+      "run",
+      "--quiet",
+      "--no-color",
+      "--no-usage-report",
+      "-",
+    ],
+    { encoding: "utf8", timeout: 30000 },
+  ).trim();
+  try {
+    const result = exec("docker", ["start", "-ai", id], {
+      encoding: "utf8",
+      timeout: 66 * 60000,
+      signal,
+    });
+    // An interrupted Docker client can close its input early.
+    result.child.stdin.on("error", () => {});
+    result.child.stdin.end(input);
+    const { stdout } = await result;
+    return JSON.parse(stdout);
+  } finally {
+    // Killing the attached CLI alone does not reliably stop the container.
+    execFileSync("docker", ["rm", "-f", id], { timeout: 30000 });
+  }
+}
+
+export async function benchmark(env, count, signal) {
+  signal.throwIfAborted();
   const origin = env.BETTER_AUTH_URL;
   const post = (path, body, headers = {}) =>
     fetch(origin + path, {
@@ -74,30 +114,8 @@ export async function benchmark(env, count) {
       ";\n" +
       scenario;
     const started = performance.now();
-    const summary = JSON.parse(
-      execFileSync(
-        "docker",
-        [
-          "run",
-          "--rm",
-          "-i",
-          "--network",
-          env.COMPOSE_PROJECT_NAME + "_default",
-          image,
-          "run",
-          "--quiet",
-          "--no-color",
-          "--no-usage-report",
-          "-",
-        ],
-        {
-          input,
-          encoding: "utf8",
-          stdio: ["pipe", "pipe", "inherit"],
-          timeout: 66 * 60000,
-        },
-      ),
-    );
+    console.log(`Starting ${count}-event k6 load on three workers.`);
+    const summary = await runK6(env.COMPOSE_PROJECT_NAME, image, input, signal);
     assert.equal(summary.accepted, count, "k6 accepted event count");
     const ids = tenants.map((t) => t.id);
     const deadline = performance.now() + 60000;
