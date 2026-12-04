@@ -129,6 +129,7 @@ paths:
   /api/auth/sign-out:
     post:
       summary: End the current session
+      description: Exempt from the API's per-peer authentication rate limit so a user can always request sign-out.
       security:
         - Session: []
       responses:

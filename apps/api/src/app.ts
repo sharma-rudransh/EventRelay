@@ -30,6 +30,7 @@ export function createApp(
       customRules: {
         "/sign-in/email": { max: 5, window: 60 },
         "/sign-up/email": { max: 10, window: 60 },
+        "/sign-out": false,
       },
     },
     session: { cookieCache: { enabled: false } },

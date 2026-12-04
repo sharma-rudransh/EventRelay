@@ -1,11 +1,26 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
+import type { BetterAuthOptions } from "better-auth";
 import request from "supertest";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createApp } from "../../../apps/api/src/app.ts";
 import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
+
+// Exercise shared-peer limits with two requests. Keep the real limiter,
+// route overrides and PostgreSQL session store.
+vi.mock("better-auth", async (importOriginal) => {
+  const auth = await importOriginal<typeof import("better-auth")>();
+  return {
+    ...auth,
+    betterAuth: (options: BetterAuthOptions) =>
+      auth.betterAuth({
+        ...options,
+        rateLimit: { ...options.rateLimit, max: 1 },
+      }),
+  };
+});
 
 const pool = createPool();
 const origin = "http://127.0.0.1:3000";
@@ -18,14 +33,20 @@ const existing = {
 const newEmail = randomUUID() + "@example.test";
 const laterEmail = randomUUID() + "@example.test";
 const closed = createApp(pool, origin, secret);
+let sessionCookie: string;
 beforeAll(async () => {
   await migrate(pool);
   const bootstrap = createApp(pool, origin, secret, { allowSignup: true });
-  await request(bootstrap)
+  const signup = await request(bootstrap)
     .post("/api/auth/sign-up/email")
     .send(existing)
     .expect(200);
+  sessionCookie = signup
+    .get("Set-Cookie")!
+    .map((cookie) => cookie.split(";")[0])
+    .join("; ");
 });
+
 afterAll(async () => {
   try {
     await pool.query('DELETE FROM "user" WHERE email = ANY($1::text[])', [
@@ -34,6 +55,24 @@ afterAll(async () => {
   } finally {
     await pool.end();
   }
+});
+
+it("revokes a session even after another sign-out from the same peer", async () => {
+  const client = request(closed);
+  const protectedRoute = "/v1/organizations";
+  await client.get(protectedRoute).set("Cookie", sessionCookie).expect(200);
+  await client
+    .post("/api/auth/sign-out")
+    .set("Origin", origin)
+    .send({})
+    .expect(200);
+  await client
+    .post("/api/auth/sign-out")
+    .set("Origin", origin)
+    .set("Cookie", sessionCookie)
+    .send({})
+    .expect(200);
+  await client.get(protectedRoute).set("Cookie", sessionCookie).expect(401);
 });
 
 it("keeps registration closed without creating a user or session", async () => {
