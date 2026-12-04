@@ -1021,6 +1021,10 @@ form {
 .entry-form .link {
   margin-top: 14px;
 }
+.registration-notice strong {
+  display: block;
+  margin-bottom: 2px;
+}
 @media (max-width: 950px) {
   .shell {
     grid-template-columns: 235px minmax(0, 1fr);

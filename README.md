@@ -12,6 +12,8 @@ npm.cmd ci
 
 For first-time setup, copy `.env.example` to `.env` and set a private `PGPASSWORD`. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` three times. Save a separate value for each of `BETTER_AUTH_SECRET`, `WEBHOOK_SIGNING_KEY` and `QUEUE_MONITOR_PASSWORD` in the ignored root `.env`. Keep them stable across restarts. Only the worker and controlled receiver need the webhook key. Use the same origin as `BETTER_AUTH_URL` when calling the API.
 
+**Account setup:** Email signup is closed by default, including on upgrade. To create accounts on the loopback demo, set `EVENTRELAY_ALLOW_SIGNUP=true` before starting the API. After creating the accounts, set it back to `false` and run `docker compose --profile app up -d --no-deps api` (or restart the native API). Only the exact value `true` opens signup. Existing accounts can sign in while registration is closed. Direct smoke and browser checks that create accounts need signup open on their disposable stack; `check:release` sets this itself.
+
 Set `QUEUE_MONITOR_PASSWORD` before starting the Compose monitor. After schema migration, the separate `provision-monitor` service creates a login for the queue-age view. It records the cluster, database and login identities together so a restored database cannot claim an unrelated login with the same name or object ID. On rotation it checks the recorded identity and permissions before changing the password. Use a dedicated PostgreSQL cluster for this stack. API and worker startup depend only on their existing schema and receiver requirements.
 
 If monitor setup fails, check `docker compose logs provision-monitor`. Correct the credential or grants and run `docker compose --profile app up -d provision-monitor queue-monitor`. For rotation, stop the monitor first and replace the value in the ignored `.env` before running the same command. A reserved-name login from an older preview or a restore can lack a matching identity record. Have the database administrator inspect its grants and dependencies, retire or rename that login, and let setup create its own. On rollback, stop the monitor and disable the retired login; existing sessions must also be closed to retire its access immediately. Database-only native development requires no monitor credential.
@@ -30,7 +32,9 @@ For a [local demo and reproducible release benchmark](docs/release.md), use the 
 
 Open `http://127.0.0.1:3000/` after starting the Compose app profile. The API serves the built Next.js dashboard on the same origin as the session cookie. For native development, run `npm run build:dashboard` after frontend changes and start the API, receiver and worker as above.
 
-Sign in or create an account and organization. Open **Endpoints** and add a subscription such as `order.created`. Pausing a subscription excludes it from new deliveries. Previously queued deliveries keep their destination.
+Sign in with a demo account, or create one while signup is open. Create an organization. Open **Endpoints** and add a subscription such as `order.created`. Pausing a subscription excludes it from new deliveries. Previously queued deliveries keep their destination.
+
+When registration is closed, the sign-in page shows a notice above the email field instead of a signup link. After sign-in, the dashboard offers **Create organization** only to accounts with no memberships. Existing members go straight to their workspace; the organization switcher appears for accounts with multiple memberships. Adding an existing user is an owner action through the API, not a self-service join flow.
 
 In **Failure Lab**, select an active endpoint and run **Temporary failure**. With matching worker and receiver versions, the receiver returns 503 for attempt one and 200 for a later attempt. If the first worker lease expires before the request is sent, the receiver can see attempt two first. Check the recorded HTTP statuses to confirm the scenario. **Permanent rejection** returns 410 and produces a dead letter. Owners can run one scenario per request and replay a dead letter. Members can inspect events and full payloads in their own organization. Lab runs use the normal tenant rate and queue limits.
 
@@ -147,6 +151,8 @@ Better Auth handles local email/password accounts and issues an HTTP-only sessio
 | GET /v1/events/:id                     | Requires `Authorization: Bearer <token>` and the `events:read` scope. A foreign or missing event returns 404. |
 
 Send `Content-Type: application/json` for JSON bodies and `X-EventRelay-Request: 1` for organization mutations. Organization membership is granted by account ID. Local sign-up does not verify email ownership.
+
+Better Auth limits email sign-in to 5 requests and email signup to 10, in separate buckets per network peer. Successful and failed requests both count. After reaching a limit, wait 60 seconds from the last admitted request; a `429` response includes `X-Retry-After` in seconds. Client-supplied forwarding headers do not identify a peer. Clients behind the same NAT or proxy can share a limit (IPv6 addresses are grouped by /64). Limits are held in memory in the single API process and reset on restart. A shared limiter and a trusted proxy configuration would be needed before relying on per-client limits across public API replicas.
 
 ### PostgreSQL persistence
 

@@ -26,6 +26,7 @@ const env = {
   PGPASSWORD: secret(),
   QUEUE_MONITOR_PASSWORD: secret(),
   BETTER_AUTH_SECRET: secret(),
+  EVENTRELAY_ALLOW_SIGNUP: "true",
   WEBHOOK_SIGNING_KEY: secret(),
 };
 // Compose needs the public API origin before it starts Better Auth.

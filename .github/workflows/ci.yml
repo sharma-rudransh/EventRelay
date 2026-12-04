@@ -42,6 +42,7 @@ jobs:
           npm run db:migrate
           npm run test:db
           export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
+          export EVENTRELAY_ALLOW_SIGNUP=true
           export QUEUE_MONITOR_PASSWORD="$(openssl rand -hex 32)"
           export WEBHOOK_SIGNING_KEY="$(openssl rand -hex 32)"
           docker compose --profile app up --build --wait --wait-timeout 90

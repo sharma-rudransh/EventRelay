@@ -8,7 +8,9 @@ import { saveEvent } from "../src/records.ts";
 
 const pool = createPool();
 const origin = "http://127.0.0.1:3000";
-const app = createApp(pool, origin, randomBytes(32).toString("hex"));
+const app = createApp(pool, origin, randomBytes(32).toString("hex"), {
+  allowSignup: true,
+});
 const accounts = new Map<string, ReturnType<typeof request.agent>>();
 const emails: string[] = [];
 let owner: string;

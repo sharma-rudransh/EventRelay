@@ -1,0 +1,120 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import request from "supertest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createApp } from "../../../apps/api/src/app.ts";
+import { migrate } from "../src/migrate.ts";
+import { createPool } from "../src/pool.ts";
+
+const pool = createPool();
+const origin = "http://127.0.0.1:3000";
+const secret = randomBytes(32).toString("hex");
+const existing = {
+  name: "Local fixture",
+  email: randomUUID() + "@example.test",
+  password: randomBytes(24).toString("hex"),
+};
+const newEmail = randomUUID() + "@example.test";
+const laterEmail = randomUUID() + "@example.test";
+const closed = createApp(pool, origin, secret);
+beforeAll(async () => {
+  await migrate(pool);
+  const bootstrap = createApp(pool, origin, secret, { allowSignup: true });
+  await request(bootstrap)
+    .post("/api/auth/sign-up/email")
+    .send(existing)
+    .expect(200);
+});
+afterAll(async () => {
+  try {
+    await pool.query('DELETE FROM "user" WHERE email = ANY($1::text[])', [
+      [existing.email, newEmail, laterEmail],
+    ]);
+  } finally {
+    await pool.end();
+  }
+});
+
+it("keeps registration closed without creating a user or session", async () => {
+  const response = await request(closed)
+    .post("/api/auth/sign-up/email")
+    .send({ ...existing, email: newEmail })
+    .expect(400);
+  expect(response.body.code).toBe("EMAIL_PASSWORD_SIGN_UP_DISABLED");
+  expect(response.headers["set-cookie"]).toBeUndefined();
+  expect(
+    (await pool.query('SELECT id FROM "user" WHERE email=$1', [newEmail]))
+      .rowCount,
+  ).toBe(0);
+});
+
+it("throttles one peer while another can still sign in to the existing account", async () => {
+  // Same API and account, two distinct TCP peers. Both present the same
+  // forwarding headers as they might behind a misconfigured client.
+  const v6 = closed.listen(0, "::1");
+  try {
+    await once(v6, "listening");
+    const second = request.agent(
+      `http://[::1]:${(v6.address() as AddressInfo).port}`,
+    );
+    const headers = {
+      "x-forwarded-for": "192.0.2.1",
+      "x-eventrelay-socket-ip": "192.0.2.1",
+    };
+    const path = "/api/auth/sign-in/email";
+    const first = request(closed);
+    const attempts = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        first
+          .post(path)
+          .set(headers)
+          .send({ email: existing.email, password: "not-the-password" }),
+      ),
+    );
+    expect(attempts.map((r) => r.status).sort()).toEqual([
+      401, 401, 401, 401, 401, 429,
+    ]);
+    const limited = await first
+      .post(path)
+      .set(headers)
+      .send(existing)
+      .expect(429);
+    expect(Number(limited.headers["x-retry-after"])).toBeGreaterThan(0);
+    await second.post(path).set(headers).send(existing).expect(200);
+    const session = await second.get("/api/auth/get-session").expect(200);
+    expect(session.body.user.email).toBe(existing.email);
+  } finally {
+    await new Promise<void>((resolve) => v6.close(() => resolve()));
+  }
+});
+
+it("limits open signup and admits a new account after the cooldown", async () => {
+  const open = createApp(pool, origin, secret, { allowSignup: true });
+  const server = open.listen(0, "::1");
+  try {
+    await once(server, "listening");
+    const client = request(
+      `http://[::1]:${(server.address() as AddressInfo).port}`,
+    );
+    const path = "/api/auth/sign-up/email";
+    for (let i = 0; i < 10; i++) {
+      await client.post(path).send({}).expect(400);
+    }
+    const account = { ...existing, email: laterEmail };
+    await client.post(path).send(account).expect(429);
+    expect(
+      (await pool.query('SELECT id FROM "user" WHERE email=$1', [laterEmail]))
+        .rowCount,
+    ).toBe(0);
+    const afterCooldown = Date.now() + 61_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(afterCooldown);
+    try {
+      await client.post(path).send(account).expect(200);
+    } finally {
+      clock.mockRestore();
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

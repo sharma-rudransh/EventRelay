@@ -2,6 +2,23 @@ import { randomUUID } from "node:crypto";
 import { test, expect, type APIRequestContext } from "@playwright/test";
 const headers = { "X-EventRelay-Request": "1" };
 const password = () => randomUUID() + randomUUID();
+test("closed registration is visible above the sign-in form on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.route("**/api/registration", (route) =>
+    route.fulfill({ json: { open: false } }),
+  );
+  await page.goto("/");
+  const notice = page.getByText("New account registration is closed.");
+  await expect(notice).toBeInViewport();
+  await expect(
+    page.getByRole("button", { name: "Create an account" }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeInViewport();
+  await page.keyboard.press("Tab");
+  await expect(page.getByLabel("Email", { exact: true })).toBeFocused();
+});
 async function account(client: APIRequestContext) {
   const r = await client.post("/api/auth/sign-up/email", {
     data: {
@@ -84,12 +101,16 @@ test("signed receiver fails, retries successfully, then the console catches up a
 }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Create an account" }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Lab owner");
+  await page.getByLabel("Your name", { exact: true }).fill("Lab owner");
   await page.getByLabel("Email").fill(randomUUID() + "@example.test");
   await page.getByLabel("Password").fill(password());
   await page
     .getByRole("button", { name: "Create account", exact: true })
     .click();
+  await expect(
+    page.getByRole("heading", { name: "Name your organization" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Organization name")).toHaveValue("");
   await page.getByLabel("Organization name").fill("Relay operations");
   await page.getByRole("button", { name: "Create organization" }).click();
   await expect(
