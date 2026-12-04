@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { Client } from "pg";
@@ -69,6 +69,33 @@ async function waitForHealth(container, expected, timeoutMs = 20000) {
   }
 }
 
+export async function runRecoveryDrill(env, flag, timeout = 120000) {
+  const owner = randomUUID();
+  try {
+    execFileSync(process.execPath, ["scripts/check-delivery.mjs", flag], {
+      env: { ...env, EVENTRELAY_DRILL_PARENT: owner },
+      stdio: "inherit",
+      timeout,
+    });
+  } finally {
+    // The child has exited. On timeout it may not have run its finally.
+    // A losing contender must never release the current holder's lock.
+    const id = await docker(
+      "ps",
+      "-aq",
+      "--no-trunc",
+      "--filter",
+      `name=^/${env.COMPOSE_PROJECT_NAME}-drill-lock$`,
+      "--filter",
+      `label=eventrelay.drill-parent=${owner}`,
+    );
+    if (id) {
+      assert.match(id, /^[0-9a-f]{64}$/);
+      await docker("rm", id);
+    }
+  }
+}
+
 export async function acquireDrill() {
   // Establish target and exclusive ownership before the first HTTP mutation.
   assert.match(
@@ -102,6 +129,12 @@ export async function acquireDrill() {
       "--pull=never",
       "--label",
       owner,
+      ...(process.env.EVENTRELAY_DRILL_PARENT
+        ? [
+            "--label",
+            `eventrelay.drill-parent=${process.env.EVENTRELAY_DRILL_PARENT}`,
+          ]
+        : []),
       "--name",
       process.env.COMPOSE_PROJECT_NAME + "-drill-lock",
       "--network",

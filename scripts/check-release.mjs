@@ -11,6 +11,7 @@ import {
 import { benchmark } from "./measure-deliveries.mjs";
 import { checkApiDrain } from "./check-api-drain.mjs";
 import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
+import { runRecoveryDrill } from "./check-worker-recovery.mjs";
 
 const count = Number(process.argv[2] ?? 90);
 assert.ok(
@@ -225,24 +226,12 @@ try {
   }
   await checkApiDrain(env, compose);
   const start = performance.now();
-  execFileSync(
-    process.execPath,
-    ["scripts/check-delivery.mjs", "--check-worker-recovery"],
-    { env, stdio: "inherit", timeout: 120000 },
-  );
+  await runRecoveryDrill(env, "--check-worker-recovery");
   console.log(
     "Recovery scenario including setup and the controlled outage (s):",
     ((performance.now() - start) / 1000).toFixed(2),
   );
-  execFileSync(
-    process.execPath,
-    ["scripts/check-delivery.mjs", "--check-queue-progress"],
-    {
-      env,
-      stdio: "inherit",
-      timeout: 120000,
-    },
-  );
+  await runRecoveryDrill(env, "--check-queue-progress");
   compose(["up", "--no-deps", "--scale", "worker=3", "--wait", "worker"]);
   assert.equal(
     compose(["ps", "--status", "running", "-q", "worker"], true).split(/\s+/)
