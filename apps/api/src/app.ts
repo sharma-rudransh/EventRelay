@@ -11,7 +11,7 @@ export function createApp(
   database: Pool,
   baseURL: string,
   secret: string,
-  { allowSignup = false } = {},
+  { allowSignup = false, isDraining = (): boolean => false } = {},
 ) {
   if (secret.length < 32)
     throw new Error(
@@ -41,6 +41,12 @@ export function createApp(
   });
   const app = express();
   app.disable("x-powered-by");
+  // A keep-alive socket may still submit a request after the listener closes.
+  app.use((_req, res, next) => {
+    if (!isDraining()) return next();
+    res.set({ Connection: "close", "Cache-Control": "no-store" });
+    res.status(503).json({ status: "unavailable" });
+  });
 
   app.get("/api/registration", (_req, res) => {
     res.set("Cache-Control", "no-store").json({ open: allowSignup });
@@ -51,7 +57,7 @@ export function createApp(
   });
   const checkReady = readinessProbe(database);
   app.get("/ready", async (_req, res) => {
-    const ready = await checkReady();
+    const ready = (await checkReady()) && !isDraining();
     res
       .set("Cache-Control", "no-store")
       .status(ready ? 200 : 503)
