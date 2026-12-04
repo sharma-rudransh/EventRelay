@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
@@ -21,7 +22,8 @@ async function outage(seconds) {
   const key = randomBytes(32);
   const receipts = [];
   let restoredAt;
-  const receiver = createReceiver(key);
+  const receiptDb = new DatabaseSync(":memory:");
+  const receiver = createReceiver(key, receiptDb);
   const server = createServer((req, res) => {
     if (req.url === "/webhooks")
       receipts.push({
@@ -110,6 +112,7 @@ async function outage(seconds) {
   } finally {
     await close();
     await db.end();
+    receiptDb.close();
     await admin.query("DROP SCHEMA " + schema + " CASCADE");
   }
 }

@@ -57,6 +57,8 @@ services:
   receiver:
     <<: *app
     command: ["node", "apps/mock-receiver/src/server.ts"]
+    volumes:
+      - receiver-data:/var/lib/eventrelay-receiver
     environment:
       EVENTRELAY_COMPOSE: "1"
       WEBHOOK_SIGNING_KEY: ${WEBHOOK_SIGNING_KEY:-}
@@ -122,3 +124,4 @@ services:
 volumes:
   postgres-data:
   monitor-state:
+  receiver-data:

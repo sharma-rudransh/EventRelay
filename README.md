@@ -58,7 +58,9 @@ Invoke-RestMethod http://127.0.0.1:4000/health
 | Body over 64 KiB                              | 413                                                                       |
 | Unsupported content type or encoding          | 415                                                                       |
 
-The receiver expects an `application/json` object with a nonblank `type` of up to 128 characters and a `data` object. Its acknowledgement confirms receipt in memory.
+The receiver expects an `application/json` object with a nonblank `type` of up to 128 characters and a `data` object. Its sample effect is to increment a count for that event type. Before replying `200`, it records the signed delivery ID and increments the count in one transaction in its own SQLite file (using Node's built-in `node:sqlite`). A repeated delivery ID gets the same successful acknowledgement without a second increment. Two subscriptions to the same event get different delivery IDs and count separately. A storage error returns `503`; invalid requests, signing probes and intentional Failure Lab rejections don't apply the effect.
+
+Compose keeps this file on the `receiver-data` volume across receiver replacements. With `npm run start:receiver` it lives under `apps/mock-receiver/tmp/receiver/`. The receiver stores delivery IDs and event types, not payloads or signing keys, and needs no access to the relay's PostgreSQL database. Keep this state as long as deliveries can be replayed. There is no automatic expiry: deleting the volume, restoring an older copy, or upgrading from the previous in-memory receiver leaves no record of some earlier deliveries.
 
 Each attempt carries `X-EventRelay-Timestamp` (Unix seconds), `X-EventRelay-Delivery-Id`, `X-EventRelay-Event-Id`, and `X-EventRelay-Signature`. To verify, hex-decode the 32-byte secret and compute HMAC-SHA256 over the UTF-8 prefix `v1.<timestamp>.<delivery-id>.<event-id>.` followed by the exact uncompressed request body bytes. The signature is `v1=` followed by the lowercase hex digest. The receiver checks the digest before parsing JSON and allows five minutes of clock skew in either direction. A valid request can be repeated within that window; use the stable delivery ID to deduplicate effects. This installation key is for the single controlled receiver, not for distribution to tenants. Subscriptions cannot specify a URL and the worker does not follow redirects.
 
@@ -113,7 +115,7 @@ To replay a dead letter, an organization owner sends `POST /v1/organizations/:or
 
 If the response is lost, retry with **the same attempt number**. A `200` confirms that replay was already accepted; it does not enqueue another delivery, even if the delivery has since failed again. A stale or inapplicable attempt with no accepted replay returns `409`. A new replay decision requires a fresh read of the dead letter. Members and owners of other organizations receive `404` for valid replay requests.
 
-If the receiver processes a webhook and its response is lost, EventRelay may send it again. Receivers that need to apply a change only once should deduplicate by the stable `X-EventRelay-Delivery-Id` across retries and manual replays.
+If the receiver processes a webhook and its response is lost, EventRelay may send it again. The controlled receiver deduplicates its local count by the stable `X-EventRelay-Delivery-Id` across retries and manual replays. This does not guarantee exactly-once HTTP delivery or protect a separate external side effect: each receiver must commit its own deduplication record together with the change it needs to protect.
 
 **Upgrading across migration 008:** Stop incoming API traffic, let in-flight requests finish, and stop all old API instances and workers before migrating. Apply 008, start the matching API and workers, then reopen traffic. Existing active deliveries keep a deadline based on their original event or latest replay. Terminal deliveries stay terminal.
 

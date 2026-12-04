@@ -87,6 +87,34 @@ try {
   console.log("API and worker delivered an event with monitor setup rejected.");
   await checkMonitorProvisioning(env, compose);
   compose(["up", "--build", "--wait", "--wait-timeout", "120"]);
+  // The cold-start smoke already delivered one smoke.check. Replace the
+  // receiver (not just its process) to verify its effect lives on the volume.
+  const firstReceiver = compose(["ps", "-q", "receiver"], true);
+  assert.match(firstReceiver, /^[0-9a-f]{64}$/);
+  compose([
+    "up",
+    "--no-deps",
+    "--force-recreate",
+    "--wait",
+    "--wait-timeout",
+    "60",
+    "receiver",
+  ]);
+  assert.notEqual(compose(["ps", "-q", "receiver"], true), firstReceiver);
+  compose([
+    "exec",
+    "-T",
+    "receiver",
+    "node",
+    "-e",
+    `
+    const db = new (require('node:sqlite').DatabaseSync)('/var/lib/eventrelay-receiver/receipts.sqlite', {readOnly:true});
+    require('node:assert/strict').equal(db.prepare('SELECT accepted FROM event_counts WHERE event_type=?').get('smoke.check')?.accepted, 1);
+    db.close();`,
+  ]);
+  console.log(
+    "The replacement receiver retained the committed delivery effect.",
+  );
   compose([
     "exec",
     "-T",
