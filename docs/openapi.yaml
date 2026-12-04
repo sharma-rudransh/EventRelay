@@ -66,7 +66,7 @@ paths:
   /api/auth/sign-up/email:
     post:
       summary: Create an account and start a session
-      description: Closed by default. Local operators can enable self-service signup for account setup.
+      description: Closed by default. When open, a network peer can make 5 signup requests before a 5-minute cooldown from its last admitted signup request.
       security: []
       responses:
         "200":

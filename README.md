@@ -152,7 +152,7 @@ Better Auth handles local email/password accounts and issues an HTTP-only sessio
 
 Send `Content-Type: application/json` for JSON bodies and `X-EventRelay-Request: 1` for organization mutations. Organization membership is granted by account ID. Local sign-up does not verify email ownership.
 
-Better Auth limits email sign-in to 5 requests and email signup to 10, in separate buckets per network peer. Successful and failed requests both count. After reaching a limit, wait 60 seconds from the last admitted request; a `429` response includes `X-Retry-After` in seconds. Client-supplied forwarding headers do not identify a peer. Clients behind the same NAT or proxy can share a limit (IPv6 addresses are grouped by /64). Limits are held in memory in the single API process and reset on restart. A shared limiter and a trusted proxy configuration would be needed before relying on per-client limits across public API replicas.
+Better Auth counts email signup and sign-in separately for each network peer. After 5 signup requests, the cooldown is 5 minutes. After 5 sign-in requests, it is 60 seconds. Successful and failed requests both count. Each cooldown starts at the last admitted request; blocked requests return `429` with `X-Retry-After` in seconds and do not extend the wait. Sign-out is exempt. Client-supplied forwarding headers do not identify a peer. Clients behind the same NAT or proxy can share a limit (IPv6 addresses are grouped by /64). Limits are held in memory in the single API process and reset on restart. A shared limiter and a trusted proxy configuration would be needed before relying on per-client limits across public API replicas.
 
 ### PostgreSQL persistence
 

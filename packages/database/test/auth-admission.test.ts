@@ -137,18 +137,29 @@ it("limits open signup and admits a new account after the cooldown", async () =>
       `http://[::1]:${(server.address() as AddressInfo).port}`,
     );
     const path = "/api/auth/sign-up/email";
-    for (let i = 0; i < 10; i++) {
-      await client.post(path).send({}).expect(400);
-    }
     const account = { ...existing, email: laterEmail };
-    await client.post(path).send(account).expect(429);
-    expect(
-      (await pool.query('SELECT id FROM "user" WHERE email=$1', [laterEmail]))
-        .rowCount,
-    ).toBe(0);
-    const afterCooldown = Date.now() + 61_000;
-    const clock = vi.spyOn(Date, "now").mockReturnValue(afterCooldown);
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     try {
+      for (let i = 0; i < 5; i++) {
+        await client.post(path).send({}).expect(400);
+      }
+      await client
+        .post(path)
+        .send(account)
+        .expect("X-Retry-After", "300")
+        .expect(429);
+      clock.mockReturnValue(start + 299_000);
+      await client
+        .post(path)
+        .send(account)
+        .expect("X-Retry-After", "1")
+        .expect(429);
+      expect(
+        (await pool.query('SELECT id FROM "user" WHERE email=$1', [laterEmail]))
+          .rowCount,
+      ).toBe(0);
+      clock.mockReturnValue(start + 300_000);
       await client.post(path).send(account).expect(200);
     } finally {
       clock.mockRestore();

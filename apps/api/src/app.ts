@@ -29,7 +29,7 @@ export function createApp(
       storage: "memory",
       customRules: {
         "/sign-in/email": { max: 5, window: 60 },
-        "/sign-up/email": { max: 10, window: 60 },
+        "/sign-up/email": { max: 5, window: 300 },
         "/sign-out": false,
       },
     },
