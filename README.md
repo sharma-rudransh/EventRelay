@@ -18,7 +18,14 @@ Set `QUEUE_MONITOR_PASSWORD` before starting the Compose monitor. After schema m
 
 If monitor setup fails, check `docker compose logs provision-monitor`. Correct the credential or grants and run `docker compose --profile app up -d provision-monitor queue-monitor`. For rotation, stop the monitor first and replace the value in the ignored `.env` before running the same command. A reserved-name login from an older preview or a restore can lack a matching identity record. Have the database administrator inspect its grants and dependencies, retire or rename that login, and let setup create its own. On rollback, stop the monitor and disable the retired login; existing sessions must also be closed to retire its access immediately. Database-only native development requires no monitor credential.
 
-To run the complete stack, use `docker compose --profile app up --build -d`. Compose migrates PostgreSQL before starting the API and worker. The receiver is reachable inside the Compose network. Use `docker compose --profile app stop` to stop the services.
+Start the delivery services first. Once the first command succeeds, start the queue monitor:
+
+```sh
+docker compose --profile app up --build --wait api worker
+docker compose --profile app up --wait queue-monitor
+```
+
+The first command runs the migrations and waits for the core services, including the receiver, to become healthy. The second provisions the monitor login and waits for the monitor. If provisioning fails, the API and worker are already serving; fix the monitor as described above. Starting everything in one Compose command can leave the worker unstarted if monitor setup fails while Compose is waiting for receiver health. The receiver is reachable inside the Compose network. Use `docker compose --profile app stop` to stop the services.
 
 For native Node development, start only the database with `docker compose up --wait db`, then run `npm.cmd run db:migrate`. In separate terminals start `npm.cmd run start:api`, `npm.cmd run start:receiver` and `npm.cmd run start:worker`. Use `npm` outside Windows. When upgrading an existing installation, stop the application services before migrating; restart them together with matching code and webhook keys. Older workers are incompatible with the delivery states introduced in migration 005.
 
@@ -129,7 +136,7 @@ An old API can accept an owner replay without renewing its deadline. If that hap
 
 ### Run concurrent workers
 
-Use `docker compose --profile app up --build -d --scale worker=3` to start three worker processes on the same queue. For native development, run `npm run start:worker` in each of three terminals. Each process handles one delivery at a time, so three workers can make up to three simultaneous receiver requests. Workers skip rows locked by their peers.
+To start with three workers, add `--scale worker=3` before `api worker` in the first startup command above. For native development, run `npm run start:worker` in each of three terminals. Each process handles one delivery at a time, so three workers can make up to three simultaneous receiver requests. Workers skip rows locked by their peers.
 
 The database accepts a completion only for the current attempt while its lease is live. It checks the deadline after obtaining the row lock, including when the completion had to wait. If the lease expires, a peer can reclaim the delivery and history records the original attempt as abandoned.
 

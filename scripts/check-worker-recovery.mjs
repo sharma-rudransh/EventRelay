@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -94,17 +95,38 @@ export async function acquireDrill() {
   );
   // A stopped, named container is an atomic mutex shared by all callers on
   // this Docker engine. It survives the deliberate database/monitor outages.
-  const lock = await docker(
-    "create",
-    "--pull=never",
-    "--name",
-    process.env.COMPOSE_PROJECT_NAME + "-drill-lock",
-    "--network",
-    "none",
-    image,
-    "true",
-  );
-  return { compose, worker, release: () => docker("rm", lock) };
+  const owner = "eventrelay.drill-acquisition=" + randomUUID();
+  try {
+    const lock = await docker(
+      "create",
+      "--pull=never",
+      "--label",
+      owner,
+      "--name",
+      process.env.COMPOSE_PROJECT_NAME + "-drill-lock",
+      "--network",
+      "none",
+      image,
+      "true",
+    );
+    assert.match(lock, /^[0-9a-f]{64}$/);
+    return { compose, worker, release: () => docker("rm", lock) };
+  } catch (error) {
+    // The daemon may have created the lock before the CLI lost its reply.
+    // Never remove by name: another caller may own this project's lock.
+    const id = await docker(
+      "ps",
+      "-aq",
+      "--no-trunc",
+      "--filter",
+      "label=" + owner,
+    );
+    if (id) {
+      assert.match(id, /^[0-9a-f]{64}$/);
+      await docker("rm", id);
+    }
+    throw error;
+  }
 }
 
 export async function checkStoppedWorker(

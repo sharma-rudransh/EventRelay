@@ -4,7 +4,10 @@ import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
+import {
+  setImmediate as afterPoll,
+  setTimeout as delay,
+} from "node:timers/promises";
 import { benchmark } from "./measure-deliveries.mjs";
 import { checkApiDrain } from "./check-api-drain.mjs";
 import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
@@ -63,9 +66,24 @@ const controller = new AbortController();
 let summary;
 console.log("Release check using disposable Compose project", project);
 try {
-  // Exercise cold startup with just the monitor misconfigured.
+  // Finish core startup before Compose can cancel a pending dependency wait
+  // because the optional monitor failed to provision.
+  const missingMonitorSecret = { QUEUE_MONITOR_PASSWORD: "" };
+  compose(
+    ["up", "--build", "--wait", "--wait-timeout", "120", "api", "worker"],
+    false,
+    missingMonitorSecret,
+  );
   assert.throws(() =>
-    compose(["up", "--build", "-d"], false, { QUEUE_MONITOR_PASSWORD: "" }),
+    compose(
+      ["up", "--wait", "--wait-timeout", "120", "queue-monitor"],
+      false,
+      missingMonitorSecret,
+    ),
+  );
+  assert.match(
+    compose(["logs", "provision-monitor"], true),
+    /Set QUEUE_MONITOR_PASSWORD/,
   );
   const core = compose(["ps", "--status", "running", "--services"], true).split(
     /\s+/,
@@ -90,7 +108,7 @@ try {
   });
   console.log("API and worker delivered an event with monitor setup rejected.");
   await checkMonitorProvisioning(env, compose);
-  compose(["up", "--build", "--wait", "--wait-timeout", "120"]);
+  compose(["up", "--wait", "--wait-timeout", "120", "queue-monitor"]);
   // The cold-start smoke already delivered one smoke.check. Replace the
   // receiver (not just its process) to verify its effect lives on the volume.
   const firstReceiver = compose(["ps", "-q", "receiver"], true);
@@ -249,6 +267,6 @@ try {
     });
 }
 // Let a signal queued during synchronous Docker teardown reach its handler.
-await delay(0);
+await afterPoll();
 controller.signal.throwIfAborted();
 console.log(JSON.stringify(summary, null, 2));
