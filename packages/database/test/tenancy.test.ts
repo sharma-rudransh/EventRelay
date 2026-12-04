@@ -8,10 +8,13 @@ import { saveEvent } from "../src/records.ts";
 
 const pool = createPool();
 const origin = "http://127.0.0.1:3000";
-const app = createApp(pool, origin, randomBytes(32).toString("hex"));
+const app = createApp(pool, origin, randomBytes(32).toString("hex"), {
+  allowSignup: true,
+});
 const accounts = new Map<string, ReturnType<typeof request.agent>>();
 const emails: string[] = [];
 let owner: string;
+let ownerAccount: Awaited<ReturnType<typeof register>>;
 let outsider: string;
 let member: string;
 const header = { "X-EventRelay-Request": "1" };
@@ -52,7 +55,8 @@ async function newOrg(user: string) {
 
 beforeAll(async () => {
   await migrate(pool);
-  owner = (await register()).id;
+  ownerAccount = await register();
+  owner = ownerAccount.id;
   outsider = (await register()).id;
   member = (await register()).id;
 });
@@ -120,7 +124,7 @@ it("limits the dashboard to the newest 24 tenant events and resolves selected de
 });
 
 it("signs in with a password and invalidates the old cookie on sign-out", async () => {
-  const { email, password, id } = await register();
+  const { email, password, id } = ownerAccount;
   const agent = request.agent(app);
   await agent
     .post("/api/auth/sign-in/email")
@@ -160,7 +164,7 @@ it("requires a session and an explicit same-origin request header for administra
 });
 
 it("forwards the session cookie on renewal through an organization route", async () => {
-  const { agent, id } = await register();
+  const { agent, id } = ownerAccount;
   await pool.query(
     `UPDATE session SET "expiresAt" = now() + interval '1 hour' WHERE "userId" = $1`,
     [id],

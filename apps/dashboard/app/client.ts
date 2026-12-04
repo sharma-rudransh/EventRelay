@@ -32,9 +32,11 @@ export type Snapshot = {
 };
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 export async function api<T>(
@@ -59,6 +61,7 @@ export async function api<T>(
       response.status,
       result.message ??
         String(result.error ?? response.statusText).replaceAll("_", " "),
+      result.code,
     );
   }
   return response.status === 204 ? (undefined as T) : response.json();

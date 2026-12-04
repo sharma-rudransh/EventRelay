@@ -21,6 +21,9 @@ export default function Page() {
       "loading" | "auth" | "org" | "console" | "error"
     >("loading"),
     [signup, setSignup] = useState(false),
+    [registration, setRegistration] = useState<
+      "loading" | "open" | "closed" | "unknown"
+    >("loading"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const load = useCallback(async (preferred?: string) => {
@@ -33,6 +36,7 @@ export default function Page() {
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setOrgs(null);
+        setSignup(false);
         setScreen("auth");
       } else {
         setError(message(e));
@@ -43,6 +47,24 @@ export default function Page() {
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => {
+    if (screen !== "auth") return;
+    setRegistration("loading");
+    let current = true;
+    api<{ open: boolean }>("/api/registration")
+      .then(({ open }) => {
+        if (current)
+          setRegistration(
+            open === true ? "open" : open === false ? "closed" : "unknown",
+          );
+      })
+      .catch(() => {
+        if (current) setRegistration("unknown");
+      });
+    return () => {
+      current = false;
+    };
+  }, [screen]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -67,7 +89,14 @@ export default function Page() {
         await load();
       }
     } catch (e) {
-      setError(message(e));
+      if (
+        signup &&
+        e instanceof ApiError &&
+        e.code === "EMAIL_PASSWORD_SIGN_UP_DISABLED"
+      ) {
+        setSignup(false);
+        setRegistration("closed");
+      } else setError(message(e));
     } finally {
       setBusy(false);
     }
@@ -126,21 +155,40 @@ export default function Page() {
           <>
             <h2>
               {screen === "org"
-                ? "Create an organization"
+                ? "Name your organization"
                 : signup
                   ? "Create an account"
                   : "Sign in"}
             </h2>
-            <p className="muted">
-              {screen === "org"
-                ? "Your organization owns its endpoints and delivery history."
-                : "Access your delivery console."}
-            </p>
-            <form onSubmit={submit}>
+            {screen === "auth" && registration === "closed" ? (
+              <p className="notice registration-notice" role="status">
+                <strong>New account registration is closed.</strong>
+                Already have an account? Sign in below.
+              </p>
+            ) : (
+              <p className="muted">
+                {screen === "org"
+                  ? "You’re signed in. Create a workspace for your team or project. You’ll be its owner."
+                  : registration === "unknown"
+                    ? "Sign in below. Refresh the page to check signup availability."
+                    : signup
+                      ? "Start with your personal account. Next, you’ll name your organization."
+                      : "Access your delivery console."}
+              </p>
+            )}
+            <form key={screen} onSubmit={submit}>
               {(signup || screen === "org") && (
                 <label>
-                  {screen === "org" ? "Organization name" : "Name"}
-                  <input name="name" required maxLength={128} />
+                  {screen === "org" ? "Organization name" : "Your name"}
+                  <input
+                    name="name"
+                    required
+                    maxLength={128}
+                    autoComplete={screen === "org" ? "organization" : "name"}
+                    placeholder={
+                      screen === "org" ? "e.g. Acme Studio" : undefined
+                    }
+                  />
                 </label>
               )}
               {screen === "auth" && (
@@ -178,7 +226,7 @@ export default function Page() {
                 <ArrowRight size={16} />
               </button>
             </form>
-            {screen === "auth" && (
+            {screen === "auth" && registration === "open" && (
               <button
                 className="link"
                 onClick={() => {

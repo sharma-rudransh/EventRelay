@@ -4,7 +4,7 @@
 
 Use the [local setup](../README.md#run-locally) and open the dashboard at <http://127.0.0.1:3000>. This demo runs on your computer and needs no hosted services.
 
-1. Create a demo account and organization. Under **Endpoints**, add a subscription for `demo.created`.
+1. Sign in with an existing demo account, or temporarily open local signup as described in the setup guide to create one. Create an organization. Under **Endpoints**, add a subscription for `demo.created`.
 2. Open **Failure Lab**, select that endpoint and run **Temporary failure**. Inspect the event until its history shows HTTP 503 followed by HTTP 200. The attempt history shows which responses the receiver actually returned.
 3. Run **Permanent rejection**. In **Events**, inspect the HTTP 410 and the dead letter. The owner can replay it. An endpoint configured to reject will reject the replay as well.
 4. Switch the browser offline after a snapshot loads. Restore connectivity and check that **Live** returns and the selected event stays visible.

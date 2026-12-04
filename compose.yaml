@@ -40,6 +40,7 @@ services:
       EVENTRELAY_COMPOSE: "1"
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:3000}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      EVENTRELAY_ALLOW_SIGNUP: ${EVENTRELAY_ALLOW_SIGNUP:-false}
     ports: ["127.0.0.1:${API_PORT:-3000}:3000"]
     healthcheck:
       test:

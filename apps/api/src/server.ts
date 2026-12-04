@@ -5,6 +5,7 @@ const app = createApp(
   createPool(),
   process.env.BETTER_AUTH_URL ?? "http://127.0.0.1:3000",
   process.env.BETTER_AUTH_SECRET ?? "",
+  { allowSignup: process.env.EVENTRELAY_ALLOW_SIGNUP === "true" },
 );
 
 app.listen(

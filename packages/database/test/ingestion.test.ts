@@ -983,7 +983,9 @@ it.each([301, 400, 401, 410])(
 
 it("exhausts retries, restricts replay to the owning tenant's owner, and preserves the audit trail", async () => {
   const origin = "http://127.0.0.1:3000";
-  const app = createApp(db, origin, randomBytes(32).toString("hex"));
+  const app = createApp(db, origin, randomBytes(32).toString("hex"), {
+    allowSignup: true,
+  });
   async function register() {
     const agent = request.agent(app);
     const signup = await agent

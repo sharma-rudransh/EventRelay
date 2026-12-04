@@ -7,21 +7,44 @@ import { tenantRoutes } from "./tenants.ts";
 import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
 import { readinessProbe } from "./readiness.ts";
 
-export function createApp(database: Pool, baseURL: string, secret: string) {
+export function createApp(
+  database: Pool,
+  baseURL: string,
+  secret: string,
+  { allowSignup = false } = {},
+) {
   if (secret.length < 32)
     throw new Error(
       "Set BETTER_AUTH_SECRET to a random secret of at least 32 characters",
     );
+  const peerHeader = "x-eventrelay-socket-ip";
   const auth = betterAuth({
     database,
     baseURL,
     secret,
-    emailAndPassword: { enabled: true },
+    emailAndPassword: { enabled: true, disableSignUp: !allowSignup },
+    advanced: { ipAddress: { ipAddressHeaders: [peerHeader] } },
+    rateLimit: {
+      enabled: true,
+      storage: "memory",
+      customRules: {
+        "/sign-in/email": { max: 5, window: 60 },
+        "/sign-up/email": { max: 5, window: 300 },
+        "/sign-out": false,
+        "/revoke-session": false,
+        "/revoke-other-sessions": false,
+        "/revoke-sessions": false,
+      },
+    },
     session: { cookieCache: { enabled: false } },
     telemetry: { enabled: false },
   });
   const app = express();
   app.disable("x-powered-by");
+
+  app.get("/api/registration", (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ open: allowSignup });
+  });
 
   app.get("/health", (_req, res) => {
     res.set("Cache-Control", "no-store").json({ status: "ok" });
@@ -35,7 +58,13 @@ export function createApp(database: Pool, baseURL: string, secret: string) {
       .json({ status: ready ? "ready" : "unavailable" });
   });
 
-  app.all("/api/auth/*splat", toNodeHandler(auth));
+  const handleAuth = toNodeHandler(auth);
+  app.all("/api/auth/*splat", (req, res) => {
+    // The Node adapter passes headers to Better Auth. Only the transport,
+    // never the caller or an unconfigured proxy, supplies this identity.
+    req.headers[peerHeader] = req.socket.remoteAddress;
+    return handleAuth(req, res);
+  });
   app.use(
     "/v1",
     tenantRoutes(database, async (req, res) => {

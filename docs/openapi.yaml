@@ -49,13 +49,32 @@ paths:
                 required: [status]
                 properties:
                   status: { type: string, enum: [unavailable] }
+  /api/registration:
+    get:
+      summary: Check whether new accounts can be created
+      security: []
+      responses:
+        "200":
+          description: Current signup setting for the sign-in page. Not cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [open]
+                properties:
+                  open: { type: boolean }
   /api/auth/sign-up/email:
     post:
       summary: Create an account and start a session
+      description: Closed by default. When open, a network peer can make 5 signup requests before a 5-minute cooldown from its last admitted signup request.
       security: []
       responses:
         "200":
           description: Better Auth session response
+        "400":
+          description: Signup is disabled or the request is invalid.
+        "429":
+          $ref: "#/components/responses/AuthThrottled"
         default:
           description: Authentication request failed
       requestBody:
@@ -85,6 +104,10 @@ paths:
       responses:
         "200":
           description: Better Auth session response
+        "401":
+          description: Invalid credentials.
+        "429":
+          $ref: "#/components/responses/AuthThrottled"
         default:
           description: Authentication request failed
       requestBody:
@@ -106,6 +129,7 @@ paths:
   /api/auth/sign-out:
     post:
       summary: End the current session
+      description: Exempt from the API's per-peer authentication rate limit so a user can always request sign-out.
       security:
         - Session: []
       responses:
@@ -682,6 +706,12 @@ components:
         type: string
         format: uuid
   responses:
+    AuthThrottled:
+      description: Too many requests to this auth route from the same network peer.
+      headers:
+        X-Retry-After:
+          description: Seconds until another request may be admitted.
+          schema: { type: integer }
     Status400:
       description: Invalid request
       content:
