@@ -32,6 +32,8 @@ const existing = {
 };
 const newEmail = randomUUID() + "@example.test";
 const laterEmail = randomUUID() + "@example.test";
+const revocationEmail = randomUUID() + "@example.test";
+const neighborEmail = randomUUID() + "@example.test";
 const closed = createApp(pool, origin, secret);
 let sessionCookie: string;
 beforeAll(async () => {
@@ -50,7 +52,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     await pool.query('DELETE FROM "user" WHERE email = ANY($1::text[])', [
-      [existing.email, newEmail, laterEmail],
+      [existing.email, newEmail, laterEmail, revocationEmail, neighborEmail],
     ]);
   } finally {
     await pool.end();
@@ -86,6 +88,62 @@ it("keeps registration closed without creating a user or session", async () => {
     (await pool.query('SELECT id FROM "user" WHERE email=$1', [newEmail]))
       .rowCount,
   ).toBe(0);
+});
+
+it("lets users sharing a peer revoke only their own sessions without a shared quota", async () => {
+  const app = createApp(pool, origin, secret, { allowSignup: true });
+  const credentials = { ...existing, email: revocationEmail };
+  const laptop = request.agent(app);
+  const neighbor = request.agent(app);
+  const register = "/api/auth/sign-up/email";
+  await laptop.post(register).send(credentials).expect(200);
+  await neighbor
+    .post(register)
+    .send({ ...existing, email: neighborEmail })
+    .expect(200);
+
+  // Create two other sessions without consuming the IPv4 sign-in test's budget.
+  const server = app.listen(0, "::1");
+  try {
+    await once(server, "listening");
+    const url = `http://[::1]:${(server.address() as AddressInfo).port}`;
+    const phone = request.agent(url);
+    const tablet = request.agent(url);
+    const login = "/api/auth/sign-in/email";
+    const {
+      body: { token },
+    } = await phone.post(login).send(credentials).expect(200);
+    expect(typeof token).toBe("string");
+    await tablet.post(login).send(credentials).expect(200);
+
+    const protectedRoute = "/v1/organizations";
+    const single = "/api/auth/revoke-session";
+    const others = "/api/auth/revoke-other-sessions";
+    const all = "/api/auth/revoke-sessions";
+    // Each route gets a prior request from the same peer. The fixture's
+    // fallback budget is one, so a missing exemption would return 429 next.
+    await neighbor
+      .post(single)
+      .set("Origin", origin)
+      .send({ token })
+      .expect(200);
+    await phone.get(protectedRoute).expect(200);
+    await laptop.post(single).set("Origin", origin).send({ token }).expect(200);
+    await phone.get(protectedRoute).expect(401);
+    await tablet.get(protectedRoute).expect(200);
+
+    await request(app).post(others).send({}).expect(401);
+    await laptop.post(others).set("Origin", origin).send({}).expect(200);
+    await tablet.get(protectedRoute).expect(401);
+    await laptop.get(protectedRoute).expect(200);
+
+    await request(app).post(all).send({}).expect(401);
+    await laptop.post(all).set("Origin", origin).send({}).expect(200);
+    await laptop.get(protectedRoute).expect(401);
+    await neighbor.get(protectedRoute).expect(200);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 it("throttles one peer while another can still sign in to the existing account", async () => {
