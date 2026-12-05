@@ -49,6 +49,8 @@ Open `http://127.0.0.1:3000/` after starting the Compose app profile. The API se
 
 The dashboard’s Content Security Policy allows same-origin scripts and the inline startup scripts identified by that page’s build hashes. Rebuild the dashboard and restart the API together: the API loads the hashes at startup. The API also sends headers that prevent framing and MIME sniffing and tell browsers not to send a referrer.
 
+If the API logs `dashboard_csp_manifest_invalid` at startup, it could not load a valid dashboard policy. The API stays available, but browsers will block dashboard scripts until you restore a complete build and restart the API.
+
 Sign in with a demo account, or create one while signup is open. Create an organization. Open **Endpoints** and add a subscription such as `order.created`. Pausing a subscription excludes it from new deliveries. Previously queued deliveries keep their destination.
 
 When registration is closed, the sign-in page shows a notice above the email field instead of a signup link. After sign-in, the dashboard offers **Create organization** only to accounts with no memberships. Existing members go straight to their workspace; the organization switcher appears for accounts with multiple memberships. Adding an existing user is an owner action through the API, not a self-service join flow.

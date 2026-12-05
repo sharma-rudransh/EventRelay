@@ -17,10 +17,12 @@ export function createApp(
     allowSignup = false,
     isDraining = () => false,
     logger = apiLogger,
+    dashboard = fileURLToPath(new URL("../../dashboard/out/", import.meta.url)),
   }: {
     allowSignup?: boolean;
     isDraining?: () => boolean;
     logger?: Pick<Logger, "error" | "warn">;
+    dashboard?: string;
   } = {},
 ) {
   if (secret.length < 32)
@@ -147,11 +149,10 @@ export function createApp(
     apiErrorHandler(logger, "/v1"),
   );
   app.use(apiErrorHandler(logger, ""));
-  const dashboard = fileURLToPath(
-    new URL("../../dashboard/out/", import.meta.url),
-  );
   app.use(
-    express.static(dashboard, { setHeaders: dashboardHeaders(dashboard) }),
+    express.static(dashboard, {
+      setHeaders: dashboardHeaders(dashboard, logger),
+    }),
   );
   return app;
 }

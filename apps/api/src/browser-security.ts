@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { ServerResponse } from "node:http";
+import type { Logger } from "pino";
 
 const restrictions =
   "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -12,24 +13,30 @@ export const browserHeaders = {
   "Referrer-Policy": "no-referrer",
 };
 
-export function dashboardHeaders(root: string) {
+export function dashboardHeaders(root: string, logger: Pick<Logger, "warn">) {
   type Sources = { scripts: string[]; styles: string[]; attributes: string[] };
   const policies = new Map<string, string>();
   try {
     const pages: Record<string, Sources> = JSON.parse(
       readFileSync(join(root, ".csp-hashes.json"), "utf8"),
     );
-    const hashes = (values: string[]) =>
-      values
+    if (!pages || !Object.hasOwn(pages, "index.html"))
+      throw new Error("Missing dashboard index policy");
+    const hashes = (values: string[]) => {
+      if (!Array.isArray(values))
+        throw new Error("Invalid dashboard CSP hash list");
+      return values
         .map((v) => {
-          if (!/^[A-Za-z0-9+/]{43}=$/.test(v))
+          if (typeof v !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(v))
             throw new Error("Invalid dashboard CSP hash");
           return `'sha256-${v}'`;
         })
         .join(" ");
+    };
     for (const [page, { scripts, styles, attributes }] of Object.entries(
       pages,
     )) {
+      const attributeHashes = hashes(attributes);
       policies.set(
         page,
         [
@@ -37,7 +44,7 @@ export function dashboardHeaders(root: string) {
           `script-src 'self' ${hashes(scripts)}`.trimEnd(),
           "script-src-attr 'none'",
           `style-src 'self' ${hashes(styles)}`.trimEnd(),
-          `style-src-attr ${attributes.length ? "'unsafe-hashes' " + hashes(attributes) : "'none'"}`,
+          `style-src-attr ${attributeHashes ? "'unsafe-hashes' " + attributeHashes : "'none'"}`,
           "font-src 'self'",
           "img-src 'self' data:",
           "connect-src 'self'",
@@ -45,9 +52,10 @@ export function dashboardHeaders(root: string) {
       );
     }
   } catch (error) {
-    // Running the native API without a dashboard build is supported. Never
-    // relax script restrictions to compensate for a missing export manifest.
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // A bad export must not enable even the pages parsed before the failure.
+    policies.clear();
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      logger.warn({ event: "dashboard_csp_manifest_invalid" });
   }
   return (res: ServerResponse, file: string) => {
     const policy = policies.get(relative(root, file).split(sep).join("/"));
