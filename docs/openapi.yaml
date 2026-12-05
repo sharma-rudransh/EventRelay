@@ -69,6 +69,8 @@ paths:
       description: Closed by default. When open, a network peer can make 5 signup requests before a 5-minute cooldown from its last admitted signup request.
       security: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Better Auth session response
         "400":
@@ -102,6 +104,8 @@ paths:
       summary: Sign in with email and password
       security: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Better Auth session response
         "401":
@@ -133,6 +137,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Better Auth session response
         default:
@@ -150,6 +156,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Better Auth session response
         default:
@@ -161,6 +169,8 @@ paths:
       security:
         - BearerKey: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Identical event already accepted
           content:
@@ -219,6 +229,8 @@ paths:
       security:
         - BearerKey: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Tenant event
           content:
@@ -239,6 +251,8 @@ paths:
       security:
         - BearerKey: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Delivery history
           content:
@@ -264,6 +278,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Memberships
           content:
@@ -279,6 +295,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "201":
           description: Organization created
           content:
@@ -318,6 +336,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "201":
           description: Membership created
           content:
@@ -369,6 +389,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "201":
           description: Token returned once
           content:
@@ -432,6 +454,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "204":
           description: Key revoked
         "400":
@@ -452,6 +476,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "201":
           description: Subscription registered
           content:
@@ -499,6 +525,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "204":
           description: Subscription updated
         "400":
@@ -536,6 +564,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Identical run already accepted
           content:
@@ -597,6 +627,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Replay already accepted
           content:
@@ -651,6 +683,8 @@ paths:
       security:
         - Session: []
       responses:
+        "500":
+          $ref: "#/components/responses/InternalError"
         "200":
           description: Recent activity and the selected event
           content:
@@ -706,6 +740,19 @@ components:
         type: string
         format: uuid
   responses:
+    InternalError:
+      description: Unexpected API failure. Use the request ID to find the error in the API logs.
+      headers:
+        X-Request-ID:
+          required: true
+          schema: { type: string, format: uuid }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string, enum: [internal_error] }
     AuthThrottled:
       description: Too many requests to this auth route from the same network peer.
       headers:
