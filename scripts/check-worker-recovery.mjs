@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { execFile, execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { Client } from "pg";
 
 const exec = promisify(execFile);
+const releaseProject =
+  /^eventrelay-release-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 async function docker(...args) {
   const { stdout } = await exec("docker", args, { timeout: 60000 });
   return stdout.trim();
@@ -68,13 +71,39 @@ async function waitForHealth(container, expected, timeoutMs = 20000) {
   }
 }
 
-export async function checkStoppedWorker(publish, verifyDelivery) {
-  // The release runner creates a unique project and binds both ports to loopback.
-  // Never stop a worker selected solely by an inherited Compose project name.
+export async function runRecoveryDrill(env, flag, timeout = 120000) {
+  const owner = randomUUID();
+  try {
+    execFileSync(process.execPath, ["scripts/check-delivery.mjs", flag], {
+      env: { ...env, EVENTRELAY_DRILL_PARENT: owner },
+      stdio: "inherit",
+      timeout,
+    });
+  } finally {
+    // The child has exited. On timeout it may not have run its finally.
+    // A losing contender must never release the current holder's lock.
+    const id = await docker(
+      "ps",
+      "-aq",
+      "--no-trunc",
+      "--filter",
+      `name=^/${env.COMPOSE_PROJECT_NAME}-drill-lock$`,
+      "--filter",
+      `label=eventrelay.drill-parent=${owner}`,
+    );
+    if (id) {
+      assert.match(id, /^[0-9a-f]{64}$/);
+      await docker("rm", id);
+    }
+  }
+}
+
+export async function acquireDrill() {
+  // Establish target and exclusive ownership before the first HTTP mutation.
   assert.match(
     process.env.COMPOSE_PROJECT_NAME ?? "",
-    /^eventrelay-release-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
-    "Use npm run check:release for the stopped-worker drill",
+    releaseProject,
+    "Use npm run check:release for recovery drills",
   );
   const compose = disposableCompose();
   assert.equal(process.env.PGHOST, "127.0.0.1");
@@ -83,9 +112,97 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
     compose("port", "db", "5432"),
     compose("ps", "--status", "running", "-q", "worker"),
   ]);
-  assert.equal(api, `127.0.0.1:${process.env.API_PORT}`);
+  assert.equal(api, `127.0.0.1:${process.env.API_PORT ?? 3000}`);
   assert.equal(db, `127.0.0.1:${process.env.PGPORT}`);
   assert.match(worker, /^[0-9a-f]{64}$/, "Expected one running release worker");
+  // A second Compose build may have moved the local tag since worker startup.
+  const image = await docker(
+    "inspect",
+    "--format",
+    "{{.Config.Image}}",
+    worker,
+  );
+  const release = await acquireProjectLock(
+    process.env.COMPOSE_PROJECT_NAME,
+    image,
+    process.env.EVENTRELAY_DRILL_PARENT,
+  );
+  try {
+    // Teardown may have finished between preflight and lock acquisition.
+    assert.equal(
+      await compose("ps", "--status", "running", "-q", "worker"),
+      worker,
+    );
+    return { compose, worker, release };
+  } catch (error) {
+    await release();
+    throw error;
+  }
+}
+
+export async function tearDownReleaseProject(env, compose) {
+  const project = env.COMPOSE_PROJECT_NAME;
+  const image = env.EVENTRELAY_APP_IMAGE;
+  assert.match(project, releaseProject);
+  assert.equal(image, project + ":local");
+  const release = await acquireProjectLock(project, image).catch((cause) => {
+    throw new Error(
+      `Teardown skipped for ${project}: could not acquire its drill lock. Inspect this project after all drills have stopped.`,
+      { cause },
+    );
+  });
+  try {
+    await compose(["down", "--volumes"]);
+  } finally {
+    await release();
+  }
+  // The stopped lock container also referenced this run's unique image tag.
+  await docker("image", "rm", image);
+}
+
+async function acquireProjectLock(project, image, parent) {
+  // A stopped, named container is an atomic mutex shared by all callers on
+  // this Docker engine. It survives the deliberate database/monitor outages.
+  const owner = "eventrelay.drill-acquisition=" + randomUUID();
+  try {
+    const lock = await docker(
+      "create",
+      "--pull=never",
+      "--label",
+      owner,
+      ...(parent ? ["--label", `eventrelay.drill-parent=${parent}`] : []),
+      "--name",
+      project + "-drill-lock",
+      "--network",
+      "none",
+      image,
+      "true",
+    );
+    assert.match(lock, /^[0-9a-f]{64}$/);
+    return () => docker("rm", lock);
+  } catch (error) {
+    // The daemon may have created the lock before the CLI lost its reply.
+    // Never remove by name: another caller may own this project's lock.
+    const id = await docker(
+      "ps",
+      "-aq",
+      "--no-trunc",
+      "--filter",
+      "label=" + owner,
+    );
+    if (id) {
+      assert.match(id, /^[0-9a-f]{64}$/);
+      await docker("rm", id);
+    }
+    throw error;
+  }
+}
+
+export async function checkStoppedWorker(
+  { compose, worker },
+  publish,
+  verifyDelivery,
+) {
   assert.equal(
     await oldestDueAgeMs(),
     null,
@@ -143,10 +260,11 @@ export async function checkStoppedWorker(publish, verifyDelivery) {
   );
 }
 
-export async function checkWorkerRecovery(publish, verifyDelivery) {
-  const compose = disposableCompose();
-  const worker = await compose("ps", "-q", "worker");
-  assert.ok(worker, "Expected a running Compose worker");
+export async function checkWorkerRecovery(
+  { compose, worker },
+  publish,
+  verifyDelivery,
+) {
   const identity = () =>
     docker(
       "inspect",

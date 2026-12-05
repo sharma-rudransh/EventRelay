@@ -4,10 +4,17 @@ import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
+import {
+  setImmediate as afterPoll,
+  setTimeout as delay,
+} from "node:timers/promises";
 import { benchmark } from "./measure-deliveries.mjs";
 import { checkApiDrain } from "./check-api-drain.mjs";
 import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
+import {
+  runRecoveryDrill,
+  tearDownReleaseProject,
+} from "./check-worker-recovery.mjs";
 
 const count = Number(process.argv[2] ?? 90);
 assert.ok(
@@ -59,11 +66,30 @@ function compose(args, capture = false, overrides = {}) {
     },
   )?.trim();
 }
+const controller = new AbortController();
+let summary;
 console.log("Release check using disposable Compose project", project);
+// Build the image used for the teardown lock before creating stack resources.
+compose(["build", "migrate"]);
 try {
-  // Exercise cold startup with just the monitor misconfigured.
+  // Finish core startup before Compose can cancel a pending dependency wait
+  // because the optional monitor failed to provision.
+  const missingMonitorSecret = { QUEUE_MONITOR_PASSWORD: "" };
+  compose(
+    ["up", "--wait", "--wait-timeout", "120", "api", "worker"],
+    false,
+    missingMonitorSecret,
+  );
   assert.throws(() =>
-    compose(["up", "--build", "-d"], false, { QUEUE_MONITOR_PASSWORD: "" }),
+    compose(
+      ["up", "--wait", "--wait-timeout", "120", "queue-monitor"],
+      false,
+      missingMonitorSecret,
+    ),
+  );
+  assert.match(
+    compose(["logs", "provision-monitor"], true),
+    /Set QUEUE_MONITOR_PASSWORD/,
   );
   const core = compose(["ps", "--status", "running", "--services"], true).split(
     /\s+/,
@@ -88,7 +114,7 @@ try {
   });
   console.log("API and worker delivered an event with monitor setup rejected.");
   await checkMonitorProvisioning(env, compose);
-  compose(["up", "--build", "--wait", "--wait-timeout", "120"]);
+  compose(["up", "--wait", "--wait-timeout", "120", "queue-monitor"]);
   // The cold-start smoke already delivered one smoke.check. Replace the
   // receiver (not just its process) to verify its effect lives on the volume.
   const firstReceiver = compose(["ps", "-q", "receiver"], true);
@@ -204,42 +230,28 @@ try {
     );
   }
   await checkApiDrain(env, compose);
+  await runRecoveryDrill(env, "--check-teardown-contention");
   const start = performance.now();
-  execFileSync(
-    process.execPath,
-    ["scripts/check-delivery.mjs", "--check-worker-recovery"],
-    { env, stdio: "inherit", timeout: 120000 },
-  );
+  await runRecoveryDrill(env, "--check-worker-recovery");
   console.log(
     "Recovery scenario including setup and the controlled outage (s):",
     ((performance.now() - start) / 1000).toFixed(2),
   );
-  execFileSync(
-    process.execPath,
-    ["scripts/check-delivery.mjs", "--check-queue-progress"],
-    {
-      env,
-      stdio: "inherit",
-      timeout: 120000,
-    },
-  );
+  await runRecoveryDrill(env, "--check-queue-progress");
   compose(["up", "--no-deps", "--scale", "worker=3", "--wait", "worker"]);
   assert.equal(
     compose(["ps", "--status", "running", "-q", "worker"], true).split(/\s+/)
       .length,
     3,
   );
-  await benchmark(env, count);
+  const interrupt = () => controller.abort();
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  summary = await benchmark(env, count, controller.signal);
 } finally {
-  // The app image tag is unique to this run. Remove it after its containers.
-  compose(["down", "--volumes"]);
-  const imageId = execFileSync(
-    "docker",
-    ["image", "ls", "-q", env.EVENTRELAY_APP_IMAGE],
-    { encoding: "utf8" },
-  ).trim();
-  if (imageId)
-    execFileSync("docker", ["image", "rm", env.EVENTRELAY_APP_IMAGE], {
-      stdio: "inherit",
-    });
+  await tearDownReleaseProject(env, compose);
 }
+// Let a signal queued during synchronous Docker teardown reach its handler.
+await afterPoll();
+controller.signal.throwIfAborted();
+console.log(JSON.stringify(summary, null, 2));

@@ -31,12 +31,13 @@ jobs:
       - run: npm test
       - name: Verify PostgreSQL persistence and end-to-end delivery
         env:
-          COMPOSE_PROJECT_NAME: eventrelay-ci
           PGHOST: 127.0.0.1
           PGPORT: "55432"
           PGUSER: eventrelay
           PGDATABASE: eventrelay
         run: |
+          export COMPOSE_PROJECT_NAME="eventrelay-release-$(cat /proc/sys/kernel/random/uuid)"
+          echo "COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME" >> "$GITHUB_ENV"
           export PGPASSWORD="$(openssl rand -hex 24)"
           docker compose up --wait --wait-timeout 90 db
           npm run db:migrate
@@ -45,7 +46,8 @@ jobs:
           export EVENTRELAY_ALLOW_SIGNUP=true
           export QUEUE_MONITOR_PASSWORD="$(openssl rand -hex 32)"
           export WEBHOOK_SIGNING_KEY="$(openssl rand -hex 32)"
-          docker compose --profile app up --build --wait --wait-timeout 90
+          docker compose --profile app up --build --wait --wait-timeout 90 api worker
+          docker compose --profile app up --wait --wait-timeout 90 queue-monitor
           node scripts/check-delivery.mjs
           node scripts/check-delivery.mjs --check-worker-recovery
           # Browser fixtures use the same peer as the delivery smoke tests.

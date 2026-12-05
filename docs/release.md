@@ -37,7 +37,7 @@ npm run check:release -- 90
 
 The runner creates a dedicated Compose project, fresh credentials, loopback ports and an empty database. It builds the dashboard, applies all migrations, and fetches the dashboard and bundled font licenses. It then publishes an event, verifies idempotency, interrupts the test database with work queued and checks that the original worker completes the delivery after recovery. The reported recovery scenario duration includes setup, the outage and the final history read.
 
-On a cold start with the monitor secret missing, the full Compose command must report failure while the API and worker still deliver an event. The runner tries a reserved-name collision and extra direct and PUBLIC grants, checks that rejected provisioning preserves the password, and verifies a valid rotation by logging in. From the monitor container it checks that the login can read the metric and receives permission errors for tenant data and queue writes.
+On a cold start with the monitor secret missing, the runner starts the API and worker with their dependencies and waits for core health. It then starts the monitor separately, verifies that provisioning rejected the missing secret, and publishes an event that the worker delivers without the monitor. The runner tries a reserved-name collision and extra direct and PUBLIC grants, checks that rejected provisioning preserves the password, and verifies a valid rotation by logging in. With the credential restored it starts the monitor, then checks from that container that the login can read the metric and receives permission errors for tenant data and queue writes.
 
 The release run also replaces the receiver container and checks that the delivered event's count survived on its volume. A separate database integration test (`npm run test:db`) drops the first HTTP acknowledgement **after** the signed receiver has committed its effect, reopens the receiver and its file, and lets the worker retry on its normal schedule. It checks for two requests with one delivery ID, a failed attempt with no HTTP status followed by a `200`, and a final count of one. The historical throughput measurements below predate durable receiver writes.
 
@@ -58,6 +58,12 @@ For the load phase, the runner starts three worker processes. Three k6 virtual u
 
 The default is 90 events. The runner accepts 3–10,000. Normal tenant limits apply, including 60 new events per rolling minute per organization. A 10,000-event run with three organizations takes at least 55 minutes under that limit. Run sizes incrementally. This closed-loop workload measures the local controlled receiver and normal admission policy. Use separate experiments for internet delivery latency or peak capacity.
 
+To reproduce the long run, use `npm run check:release -- 10000`. Keep the host awake. Each run prints its unique `eventrelay-release-<UUID>` project name. Recovery drills verify the loopback API and database ports and take an exclusive lock for that project before creating any test accounts. During the load phase, Ctrl+C cancels k6 and the runner tears down the disposable stack.
+
+Teardown takes the same lock as a recovery drill before removing any services or volumes. If another drill holds it, the runner reports that teardown was skipped and leaves the stack and image intact.
+
+After skipped teardown, a forcibly killed runner, or a Docker outage, confirm **all drills for the printed project** have stopped. Inspect `docker ps -a --filter name=<project>` and the Compose resources for that exact project. Remove its `<project>-k6` container and `<project>-drill-lock` if present, then use `docker compose -p <project> --profile app down --volumes` and `docker image rm <project>:local` for that run only. Run Compose from the repository root with the usual local setup. Do not use the operator project name or a global prune.
+
 ## Measured local runs
 
 On December 3, 2026, both runs used Docker Desktop Linux containers on Windows, an Intel Core i5-12450H host with 16 GiB RAM, Node 24.23 on the host, PostgreSQL 18, k6 1.0.0, one API and one controlled receiver. Each run started with three workers and an empty benchmark queue after the recovery check.
@@ -72,6 +78,17 @@ On December 3, 2026, both runs used Docker Desktop Linux containers on Windows, 
 | Database restart to observed delivery     |                      4.31 s |                       4.24 s |
 
 The restart interval includes the Compose health wait and the history read. The original worker stayed running in both cases. The first burst fit within the tenant quota. In the second run each tenant published 61 events, and the three rate-limited requests waited one minute before succeeding. That wait is included in publish latency. Delivery latency starts after admission. Neither run establishes sustained capacity at 10,000 events.
+
+**10,000-event run (December 4, 2026).** Using the app at `31f991b` with durable receiver writes, three workers, three organizations and one subscription each, the runner verified all 10,000 expected deliveries with one HTTP 200 attempt each and no dead letters. The local Docker engine had six CPUs and about 7.6 GiB of memory available; the regular demo stack was also running. Publishing took 3,685.89 s; the queue was observed drained at 3,686.80 s. The observed 2.71 events/s was about 90% of the three tenants' combined long-run admission limit (180/min). The quota permits bursts; 3/s is not an instantaneous worker limit.
+
+| Latency (ms)                |    p50 |      p95 |       p99 |
+| --------------------------- | -----: | -------: | --------: |
+| Publish, including 429 wait |   8.00 |    25.00 | 60,023.00 |
+| Delivery, after admission   | 660.88 | 1,724.12 |  2,160.41 |
+
+There were 165 HTTP 429 responses during publishing; k6 respected `Retry-After`. The roughly one-minute publish p99 includes that wait, not one minute of database or worker execution. The database restart drill before load took 7.092 s from restart to observed delivery. This single run measures correctness and latency under the configured quotas on a shared local host, not peak throughput.
+
+Delivery p95 was 1,724 ms versus 403 and 209 ms in the earlier runs. All three percentiles increased. The run sizes, traffic patterns and receiver persistence differed, so the comparison does not isolate a cause. In a separate check on a fresh Docker volume, we timed only `receiverReceipts.accept()` (SQLite insert, counter trigger and commit): 100 warm-up calls, then 1,200 sequential unique delivery IDs for one event type, Node 24.23, DELETE journal, synchronous FULL. Nearest-rank p50/p95/p99 were **6.15/11.57/21.60 ms**. This excludes HTTP, queueing and concurrent work. One isolated write did not take seconds, but serialized writes can delay a burst. Distinguishing that backlog from worker polling or database waits requires timing enqueue-to-claim, receiver processing and completion during the same workload.
 
 ## Dashboard snapshot at growing event counts
 
