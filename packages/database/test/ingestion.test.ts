@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createApp } from "../../../apps/api/src/app.ts";
 import { createReceiver } from "../../../apps/mock-receiver/src/app.ts";
 import {
@@ -76,6 +76,55 @@ function publish(key: string, tenant = org) {
     paid: true,
   });
 }
+
+it("correlates concurrent tenant and auth 500s when PostgreSQL cannot see the application tables", async () => {
+  const isolated = new Pool({ options: "-c search_path=pg_catalog" });
+  const error = vi.fn();
+  const origin = "http://127.0.0.1:3000";
+  const app = createApp(isolated, origin, randomBytes(32).toString("hex"), {
+    logger: { error },
+  });
+  try {
+    const [tenant, auth] = await Promise.all([
+      request(app)
+        .get(`/v1/events/${randomUUID()}/deliveries?secret=private-query`)
+        .set(
+          "Authorization",
+          "Bearer er_" + randomBytes(32).toString("base64url"),
+        )
+        .expect(500, { error: "internal_error" }),
+      request(app)
+        .post("/api/auth/sign-in/email")
+        .set("Origin", origin)
+        .send({ email: "private@example.test", password: "private-password" })
+        .expect(500, { error: "internal_error" }),
+    ]);
+    const ids = [tenant, auth].map(
+      (response) => response.headers["x-request-id"],
+    );
+    expect(ids.every((id) => typeof id === "string" && id.length === 36)).toBe(
+      true,
+    );
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(error).toHaveBeenCalledTimes(2);
+    expect(error).toHaveBeenCalledWith({
+      event: "api_request_error",
+      method: "GET",
+      route: "/v1/events/:id/deliveries",
+      code: "db_missing_relation",
+      requestId: ids[0],
+    });
+    expect(error).toHaveBeenCalledWith({
+      event: "api_request_error",
+      method: "POST",
+      route: "/api/auth/*splat",
+      code: "internal_error",
+      requestId: ids[1],
+    });
+  } finally {
+    await isolated.end();
+  }
+});
 
 it("keeps liveness available and bounds readiness checks while the API pool is exhausted", async () => {
   const small = new Pool({ options, max: 1, connectionTimeoutMillis: 5000 });
