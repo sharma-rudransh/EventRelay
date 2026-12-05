@@ -47,10 +47,18 @@ export function createApp(
     },
     session: { cookieCache: { enabled: false } },
     telemetry: { enabled: false },
-    // Better Auth checks the active secret during initialization. Translate
-    // only that warning; never forward adapter messages or their arguments.
+    // Translate known diagnostics to fixed events without forwarding adapter
+    // messages or their arguments (which may include database details).
     logger: {
       log(level, message) {
+        // Sign-out can return success despite a failed server-side deletion.
+        if (
+          level === "error" &&
+          message === "Failed to delete session from database"
+        ) {
+          logger.error({ event: "session_deletion_failed" });
+          return;
+        }
         if (
           level === "warn" &&
           (message ===

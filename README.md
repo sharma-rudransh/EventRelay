@@ -37,6 +37,8 @@ The [OpenAPI contract](docs/openapi.yaml) describes the public API and the sessi
 
 **Troubleshoot an API 500:** Take the `X-Request-ID` response header and find the matching `requestId` in `docker compose logs api`. The `api_request_error` JSON record contains the HTTP method, the configured route pattern (not the requested URL), and a safe error code. For example, `db_missing_relation` means PostgreSQL could not find a required table. Unknown causes use `internal_error`. The response body stays `{"error":"internal_error"}`. This is error logging, not an access log: ordinary client errors, rate limits, and an unavailable readiness probe do not create these records.
 
+**Check a sign-out failure:** `session_deletion_failed` means the database could not delete a session. Sign-out can still return success and clear the browser cookie while the server-side session remains valid. Restore database write access and verify revocation; a cleared cookie alone is not proof.
+
 For a [local demo and reproducible release benchmark](docs/release.md), use the dashboard with synthetic data or run `npm run check:release` against a fresh, disposable Compose project.
 
 ### Delivery console and Failure Lab
