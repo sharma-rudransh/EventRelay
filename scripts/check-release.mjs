@@ -11,7 +11,10 @@ import {
 import { benchmark } from "./measure-deliveries.mjs";
 import { checkApiDrain } from "./check-api-drain.mjs";
 import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
-import { runRecoveryDrill } from "./check-worker-recovery.mjs";
+import {
+  runRecoveryDrill,
+  tearDownReleaseProject,
+} from "./check-worker-recovery.mjs";
 
 const count = Number(process.argv[2] ?? 90);
 assert.ok(
@@ -66,12 +69,14 @@ function compose(args, capture = false, overrides = {}) {
 const controller = new AbortController();
 let summary;
 console.log("Release check using disposable Compose project", project);
+// Build the image used for the teardown lock before creating stack resources.
+compose(["build", "migrate"]);
 try {
   // Finish core startup before Compose can cancel a pending dependency wait
   // because the optional monitor failed to provision.
   const missingMonitorSecret = { QUEUE_MONITOR_PASSWORD: "" };
   compose(
-    ["up", "--build", "--wait", "--wait-timeout", "120", "api", "worker"],
+    ["up", "--wait", "--wait-timeout", "120", "api", "worker"],
     false,
     missingMonitorSecret,
   );
@@ -225,6 +230,7 @@ try {
     );
   }
   await checkApiDrain(env, compose);
+  await runRecoveryDrill(env, "--check-teardown-contention");
   const start = performance.now();
   await runRecoveryDrill(env, "--check-worker-recovery");
   console.log(
@@ -243,17 +249,7 @@ try {
   process.on("SIGTERM", interrupt);
   summary = await benchmark(env, count, controller.signal);
 } finally {
-  // The app image tag is unique to this run. Remove it after its containers.
-  compose(["down", "--volumes"]);
-  const imageId = execFileSync(
-    "docker",
-    ["image", "ls", "-q", env.EVENTRELAY_APP_IMAGE],
-    { encoding: "utf8" },
-  ).trim();
-  if (imageId)
-    execFileSync("docker", ["image", "rm", env.EVENTRELAY_APP_IMAGE], {
-      stdio: "inherit",
-    });
+  await tearDownReleaseProject(env, compose);
 }
 // Let a signal queued during synchronous Docker teardown reach its handler.
 await afterPoll();

@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { checkTeardownContention } from "./check-teardown-contention.mjs";
 import {
   acquireDrill,
   checkStoppedWorker,
@@ -107,12 +108,18 @@ const flags = process.argv.slice(2);
 assert.ok(
   flags.length === 0 ||
     (flags.length === 1 &&
-      ["--check-worker-recovery", "--check-queue-progress"].includes(flags[0])),
+      [
+        "--check-worker-recovery",
+        "--check-queue-progress",
+        "--check-teardown-contention",
+      ].includes(flags[0])),
   "Unknown delivery check",
 );
 const drill = flags.length ? await acquireDrill() : null;
 try {
-  await run(drill);
+  if (flags[0] === "--check-teardown-contention")
+    await checkTeardownContention(drill);
+  else await run(drill);
 } finally {
   await drill?.release();
 }

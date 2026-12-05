@@ -60,7 +60,9 @@ The default is 90 events. The runner accepts 3–10,000. Normal tenant limits ap
 
 To reproduce the long run, use `npm run check:release -- 10000`. Keep the host awake. Each run prints its unique `eventrelay-release-<UUID>` project name. Recovery drills verify the loopback API and database ports and take an exclusive lock for that project before creating any test accounts. During the load phase, Ctrl+C cancels k6 and the runner tears down the disposable stack.
 
-If the runner is forcibly killed or Docker stops, automatic cleanup cannot be guaranteed. After confirming the run has ended, inspect `docker ps -a --filter name=<project>` and the Compose resources for the **exact printed project**. Remove its `<project>-k6` container and `<project>-drill-lock` if present, then use `docker compose -p <project> --profile app down --volumes` and `docker image rm <project>:local` for that run only. Run Compose from the repository root with the usual local setup. Do not use the operator project name or a global prune.
+Teardown takes the same lock as a recovery drill before removing any services or volumes. If another drill holds it, the runner reports that teardown was skipped and leaves the stack and image intact.
+
+After skipped teardown, a forcibly killed runner, or a Docker outage, confirm **all drills for the printed project** have stopped. Inspect `docker ps -a --filter name=<project>` and the Compose resources for that exact project. Remove its `<project>-k6` container and `<project>-drill-lock` if present, then use `docker compose -p <project> --profile app down --volumes` and `docker image rm <project>:local` for that run only. Run Compose from the repository root with the usual local setup. Do not use the operator project name or a global prune.
 
 ## Measured local runs
 

@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { Client } from "pg";
 
 const exec = promisify(execFile);
+const releaseProject =
+  /^eventrelay-release-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 async function docker(...args) {
   const { stdout } = await exec("docker", args, { timeout: 60000 });
   return stdout.trim();
@@ -100,7 +102,7 @@ export async function acquireDrill() {
   // Establish target and exclusive ownership before the first HTTP mutation.
   assert.match(
     process.env.COMPOSE_PROJECT_NAME ?? "",
-    /^eventrelay-release-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    releaseProject,
     "Use npm run check:release for recovery drills",
   );
   const compose = disposableCompose();
@@ -120,6 +122,45 @@ export async function acquireDrill() {
     "{{.Config.Image}}",
     worker,
   );
+  const release = await acquireProjectLock(
+    process.env.COMPOSE_PROJECT_NAME,
+    image,
+    process.env.EVENTRELAY_DRILL_PARENT,
+  );
+  try {
+    // Teardown may have finished between preflight and lock acquisition.
+    assert.equal(
+      await compose("ps", "--status", "running", "-q", "worker"),
+      worker,
+    );
+    return { compose, worker, release };
+  } catch (error) {
+    await release();
+    throw error;
+  }
+}
+
+export async function tearDownReleaseProject(env, compose) {
+  const project = env.COMPOSE_PROJECT_NAME;
+  const image = env.EVENTRELAY_APP_IMAGE;
+  assert.match(project, releaseProject);
+  assert.equal(image, project + ":local");
+  const release = await acquireProjectLock(project, image).catch((cause) => {
+    throw new Error(
+      `Teardown skipped for ${project}: could not acquire its drill lock. Inspect this project after all drills have stopped.`,
+      { cause },
+    );
+  });
+  try {
+    await compose(["down", "--volumes"]);
+  } finally {
+    await release();
+  }
+  // The stopped lock container also referenced this run's unique image tag.
+  await docker("image", "rm", image);
+}
+
+async function acquireProjectLock(project, image, parent) {
   // A stopped, named container is an atomic mutex shared by all callers on
   // this Docker engine. It survives the deliberate database/monitor outages.
   const owner = "eventrelay.drill-acquisition=" + randomUUID();
@@ -129,21 +170,16 @@ export async function acquireDrill() {
       "--pull=never",
       "--label",
       owner,
-      ...(process.env.EVENTRELAY_DRILL_PARENT
-        ? [
-            "--label",
-            `eventrelay.drill-parent=${process.env.EVENTRELAY_DRILL_PARENT}`,
-          ]
-        : []),
+      ...(parent ? ["--label", `eventrelay.drill-parent=${parent}`] : []),
       "--name",
-      process.env.COMPOSE_PROJECT_NAME + "-drill-lock",
+      project + "-drill-lock",
       "--network",
       "none",
       image,
       "true",
     );
     assert.match(lock, /^[0-9a-f]{64}$/);
-    return { compose, worker, release: () => docker("rm", lock) };
+    return () => docker("rm", lock);
   } catch (error) {
     // The daemon may have created the lock before the CLI lost its reply.
     // Never remove by name: another caller may own this project's lock.
