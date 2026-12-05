@@ -82,7 +82,7 @@ it("correlates concurrent tenant and auth 500s when PostgreSQL cannot see the ap
   const error = vi.fn();
   const origin = "http://127.0.0.1:3000";
   const app = createApp(isolated, origin, randomBytes(32).toString("hex"), {
-    logger: { error },
+    logger: { error, warn: vi.fn() },
   });
   try {
     const [tenant, auth] = await Promise.all([

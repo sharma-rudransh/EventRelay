@@ -19,7 +19,7 @@ export function createApp(
   }: {
     allowSignup?: boolean;
     isDraining?: () => boolean;
-    logger?: Pick<Logger, "error">;
+    logger?: Pick<Logger, "error" | "warn">;
   } = {},
 ) {
   if (secret.length < 32)
@@ -47,9 +47,24 @@ export function createApp(
     },
     session: { cookieCache: { enabled: false } },
     telemetry: { enabled: false },
-    // Request failures are reported once at the API boundary, without adapter
-    // messages or database details.
-    logger: { disabled: true },
+    // Better Auth checks the active secret during initialization. Translate
+    // only that warning; never forward adapter messages or their arguments.
+    logger: {
+      log(level, message) {
+        if (
+          level === "warn" &&
+          (message ===
+            "[better-auth] Warning: your BETTER_AUTH_SECRET appears low-entropy. Use a randomly generated secret for production." ||
+            message ===
+              "[better-auth] Warning: the current secret appears low-entropy. Use a randomly generated secret for production.")
+        ) {
+          logger.warn(
+            { event: "weak_auth_secret" },
+            "Use a randomly generated authentication secret.",
+          );
+        }
+      },
+    },
   });
   const app = express();
   app.disable("x-powered-by");
