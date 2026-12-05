@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { test, expect, type APIRequestContext } from "@playwright/test";
+declare global {
+  interface Window {
+    recordPolicyViolation(directive: string): Promise<void>;
+  }
+}
 const headers = { "X-EventRelay-Request": "1" };
 const password = () => randomUUID() + randomUUID();
 test("closed registration is visible above the sign-in form on a phone", async ({
@@ -19,12 +24,14 @@ test("closed registration is visible above the sign-in form on a phone", async (
   await page.keyboard.press("Tab");
   await expect(page.getByLabel("Email", { exact: true })).toBeFocused();
 });
-async function account(client: APIRequestContext) {
+async function account(
+  client: APIRequestContext,
+  credentials = { email: randomUUID() + "@example.test", password: password() },
+) {
   const r = await client.post("/api/auth/sign-up/email", {
     data: {
       name: "Tester",
-      email: randomUUID() + "@example.test",
-      password: password(),
+      ...credentials,
     },
   });
   expect(r.status()).toBe(200);
@@ -99,6 +106,15 @@ test("signed receiver fails, retries successfully, then the console catches up a
   playwright,
   baseURL,
 }) => {
+  const violations: string[] = [];
+  await page.exposeFunction("recordPolicyViolation", (directive: string) => {
+    violations.push(directive);
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      void window.recordPolicyViolation(event.effectiveDirective);
+    });
+  });
   await page.goto("/");
   await page.getByRole("button", { name: "Create an account" }).click();
   await page.getByLabel("Your name", { exact: true }).fill("Lab owner");
@@ -256,13 +272,18 @@ test("signed receiver fails, retries successfully, then the console catches up a
   } finally {
     await publisher.dispose();
   }
+  expect(violations).toEqual([]);
 });
 
 test("long organization names truncate and switching organizations works in both sidebar widths", async ({
   page,
 }) => {
   const client = page.context().request;
-  await account(client);
+  const credentials = {
+    email: randomUUID() + "@example.test",
+    password: password(),
+  };
+  await account(client, credentials);
   const names = [
     "Delivery operations and customer integrations across all environments",
     "Billing workspace",
@@ -274,7 +295,11 @@ test("long organization names truncate and switching organizations works in both
       ).status(),
     ).toBe(201);
   }
+  await page.context().clearCookies();
   await page.goto("/");
+  await page.getByLabel("Email", { exact: true }).fill(credentials.email);
+  await page.getByLabel("Password", { exact: true }).fill(credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   const selector = page.getByRole("combobox", { name: "Organization" });
   await expect(selector).toBeVisible();
   let resume!: () => void;

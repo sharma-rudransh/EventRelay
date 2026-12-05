@@ -7,6 +7,7 @@ import { tenantRoutes } from "./tenants.ts";
 import { apiErrorHandler, apiLogger } from "./api-errors.ts";
 import type { Logger } from "pino";
 import { readinessProbe } from "./readiness.ts";
+import { browserHeaders, dashboardHeaders } from "./browser-security.ts";
 
 export function createApp(
   database: Pool,
@@ -76,6 +77,10 @@ export function createApp(
   });
   const app = express();
   app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.set(browserHeaders);
+    next();
+  });
   // A keep-alive socket may still submit a request after the listener closes.
   app.use((_req, res, next) => {
     if (!isDraining()) return next();
@@ -142,10 +147,11 @@ export function createApp(
     apiErrorHandler(logger, "/v1"),
   );
   app.use(apiErrorHandler(logger, ""));
+  const dashboard = fileURLToPath(
+    new URL("../../dashboard/out/", import.meta.url),
+  );
   app.use(
-    express.static(
-      fileURLToPath(new URL("../../dashboard/out/", import.meta.url)),
-    ),
+    express.static(dashboard, { setHeaders: dashboardHeaders(dashboard) }),
   );
   return app;
 }
