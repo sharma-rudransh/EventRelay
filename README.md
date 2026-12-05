@@ -39,6 +39,8 @@ The [OpenAPI contract](docs/openapi.yaml) describes the public API and the sessi
 
 **Check a sign-out failure:** `session_deletion_failed` means the database could not delete a session. Sign-out can still return success and clear the browser cookie while the server-side session remains valid. Restore database write access and verify revocation; a cleared cookie alone is not proof.
 
+With signup enabled, `account_creation_failed` distinguishes a failed account write from an ordinary duplicate signup, even though both return 422. If expired-session cleanup fails, the API returns a generic 500 with a request ID and preserves Better Auth’s cookie expirations so the browser can discard the stale session.
+
 For a [local demo and reproducible release benchmark](docs/release.md), use the dashboard with synthetic data or run `npm run check:release` against a fresh, disposable Compose project.
 
 ### Delivery console and Failure Lab

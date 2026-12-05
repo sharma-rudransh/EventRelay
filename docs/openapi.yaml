@@ -75,6 +75,8 @@ paths:
           description: Better Auth session response
         "400":
           description: Signup is disabled or the request is invalid.
+        "422":
+          description: The email is already registered or Better Auth could not create the user. A failed account write emits account_creation_failed in the API logs.
         "429":
           $ref: "#/components/responses/AuthThrottled"
         default:
@@ -153,6 +155,7 @@ paths:
   /api/auth/get-session:
     get:
       summary: Read the current session
+      description: If deleting an expired session fails, the 500 response still instructs the browser to clear the stale cookies.
       security:
         - Session: []
       responses:

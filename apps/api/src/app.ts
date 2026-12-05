@@ -99,17 +99,34 @@ export function createApp(
       .json({ status: ready ? "ready" : "unavailable" });
   });
 
-  const handleAuth = toNodeHandler(async (request) => {
-    const response = await auth.handler(request);
-    if (response.status === 500)
-      throw new Error("Authentication request failed");
-    return response;
-  });
   app.all("/api/auth/*splat", (req, res) => {
     // The Node adapter passes headers to Better Auth. Only the transport,
     // never the caller or an unconfigured proxy, supplies this identity.
     req.headers[peerHeader] = req.socket.remoteAddress;
-    return handleAuth(req, res);
+    return toNodeHandler(async (request) => {
+      const response = await auth.handler(request);
+      // Classify the library's completed response once, not its raw diagnostics
+      // (development builds can log the same database exception twice).
+      if (
+        response.status === 422 &&
+        response.headers.get("content-type")?.includes("application/json")
+      ) {
+        const failure = await response
+          .clone()
+          .json()
+          .catch(() => null);
+        if (failure?.code === "FAILED_TO_CREATE_USER")
+          logger.error({ event: "account_creation_failed" });
+      }
+      if (response.status !== 500) return response;
+      // Preserve cookie deletions already issued by Better Auth, including
+      // their original scope, without forwarding a fresh session or error body.
+      for (const cookie of response.headers.getSetCookie()) {
+        if (/^[^=;]+=;/.test(cookie) && /;\s*Max-Age=0(?:;|$)/i.test(cookie))
+          res.append("Set-Cookie", cookie);
+      }
+      throw new Error("Authentication request failed");
+    })(req, res);
   });
   app.use(
     "/v1",
