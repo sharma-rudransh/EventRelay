@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import type { BetterAuthOptions } from "better-auth";
+import { Pool } from "pg";
 import request from "supertest";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createApp } from "../../../apps/api/src/app.ts";
@@ -59,7 +60,7 @@ afterAll(async () => {
   }
 });
 
-it("revokes a session even after another sign-out from the same peer", async () => {
+it("logs a failed session deletion once and lets the same peer retry sign-out", async () => {
   const client = request(closed);
   const protectedRoute = "/v1/organizations";
   await client.get(protectedRoute).set("Cookie", sessionCookie).expect(200);
@@ -68,12 +69,33 @@ it("revokes a session even after another sign-out from the same peer", async () 
     .set("Origin", origin)
     .send({})
     .expect(200);
-  await client
-    .post("/api/auth/sign-out")
-    .set("Origin", origin)
-    .set("Cookie", sessionCookie)
-    .send({})
-    .expect(200);
+  const logout = (api: typeof client) =>
+    api
+      .post("/api/auth/sign-out")
+      .set("Origin", origin)
+      .set("Cookie", sessionCookie)
+      .send({})
+      .expect(200);
+  const readOnly = new Pool({ options: "-c default_transaction_read_only=on" });
+  const logger = { error: vi.fn(), warn: vi.fn() };
+  try {
+    const failing = request(createApp(readOnly, origin, secret, { logger }));
+    const response = await logout(failing);
+    expect(response.body.success).toBe(true);
+    expect(
+      response
+        .get("Set-Cookie")
+        ?.some((v) => v.includes("session_token=;") && v.includes("Max-Age=0")),
+    ).toBe(true);
+    await client.get(protectedRoute).set("Cookie", sessionCookie).expect(200);
+    expect(logger.error.mock.calls).toEqual([
+      [{ event: "session_deletion_failed" }],
+    ]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  } finally {
+    await readOnly.end();
+  }
+  await logout(client);
   await client.get(protectedRoute).set("Cookie", sessionCookie).expect(401);
 });
 

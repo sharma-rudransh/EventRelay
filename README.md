@@ -12,6 +12,8 @@ npm.cmd ci
 
 For first-time setup, copy `.env.example` to `.env` and set a private `PGPASSWORD`. Run `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` three times. Save a separate value for each of `BETTER_AUTH_SECRET`, `WEBHOOK_SIGNING_KEY` and `QUEUE_MONITOR_PASSWORD` in the ignored root `.env`. Keep them stable across restarts. Only the worker and controlled receiver need the webhook key. Use the same origin as `BETTER_AUTH_URL` when calling the API.
 
+If the API logs `weak_auth_secret` during initialization, Better Auth considers the active authentication secret too predictable. The warning does not print the secret or stop startup.
+
 **Account setup:** Email signup is closed by default, including on upgrade. To create accounts on the loopback demo, set `EVENTRELAY_ALLOW_SIGNUP=true` before starting the API. After creating the accounts, set it back to `false` and run `docker compose --profile app up -d --no-deps api` (or restart the native API). Only the exact value `true` opens signup. Existing accounts can sign in while registration is closed. Direct smoke and browser checks that create accounts need signup open on their disposable stack; `check:release` sets this itself.
 
 Set `QUEUE_MONITOR_PASSWORD` before starting the Compose monitor. After schema migration, the separate `provision-monitor` service creates a login for the queue-age view. It records the cluster, database and login identities together so a restored database cannot claim an unrelated login with the same name or object ID. On rotation it checks the recorded identity and permissions before changing the password. Use a dedicated PostgreSQL cluster for this stack. API and worker startup depend only on their existing schema and receiver requirements.
@@ -32,6 +34,12 @@ For native Node development, start only the database with `docker compose up --w
 ## Exercise the services
 
 The [OpenAPI contract](docs/openapi.yaml) describes the public API and the session calls used by the dashboard. Run `npm run check:openapi` to validate it locally.
+
+**Troubleshoot an API 500:** Take the `X-Request-ID` response header and find the matching `requestId` in `docker compose logs api`. The `api_request_error` JSON record contains the HTTP method, the configured route pattern (not the requested URL), and a safe error code. For example, `db_missing_relation` means PostgreSQL could not find a required table. Unknown causes use `internal_error`. The response body stays `{"error":"internal_error"}`. This is error logging, not an access log: ordinary client errors, rate limits, and an unavailable readiness probe do not create these records.
+
+**Check a sign-out failure:** `session_deletion_failed` means the database could not delete a session. Sign-out can still return success and clear the browser cookie while the server-side session remains valid. Restore database write access and verify revocation; a cleared cookie alone is not proof.
+
+With signup enabled, `account_creation_failed` distinguishes a failed account write from an ordinary duplicate signup, even though both return 422. If expired-session cleanup fails, the API returns a generic 500 with a request ID and preserves Better Auth’s cookie expirations so the browser can discard the stale session.
 
 For a [local demo and reproducible release benchmark](docs/release.md), use the dashboard with synthetic data or run `npm run check:release` against a fresh, disposable Compose project.
 

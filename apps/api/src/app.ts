@@ -1,17 +1,26 @@
-import express, { type ErrorRequestHandler } from "express";
+import express from "express";
 import { fileURLToPath } from "node:url";
 import { betterAuth } from "better-auth";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import type { Pool } from "pg";
 import { tenantRoutes } from "./tenants.ts";
-import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
+import { apiErrorHandler, apiLogger } from "./api-errors.ts";
+import type { Logger } from "pino";
 import { readinessProbe } from "./readiness.ts";
 
 export function createApp(
   database: Pool,
   baseURL: string,
   secret: string,
-  { allowSignup = false, isDraining = (): boolean => false } = {},
+  {
+    allowSignup = false,
+    isDraining = () => false,
+    logger = apiLogger,
+  }: {
+    allowSignup?: boolean;
+    isDraining?: () => boolean;
+    logger?: Pick<Logger, "error" | "warn">;
+  } = {},
 ) {
   if (secret.length < 32)
     throw new Error(
@@ -38,6 +47,32 @@ export function createApp(
     },
     session: { cookieCache: { enabled: false } },
     telemetry: { enabled: false },
+    // Translate known diagnostics to fixed events without forwarding adapter
+    // messages or their arguments (which may include database details).
+    logger: {
+      log(level, message) {
+        // Sign-out can return success despite a failed server-side deletion.
+        if (
+          level === "error" &&
+          message === "Failed to delete session from database"
+        ) {
+          logger.error({ event: "session_deletion_failed" });
+          return;
+        }
+        if (
+          level === "warn" &&
+          (message ===
+            "[better-auth] Warning: your BETTER_AUTH_SECRET appears low-entropy. Use a randomly generated secret for production." ||
+            message ===
+              "[better-auth] Warning: the current secret appears low-entropy. Use a randomly generated secret for production.")
+        ) {
+          logger.warn(
+            { event: "weak_auth_secret" },
+            "Use a randomly generated authentication secret.",
+          );
+        }
+      },
+    },
   });
   const app = express();
   app.disable("x-powered-by");
@@ -64,12 +99,34 @@ export function createApp(
       .json({ status: ready ? "ready" : "unavailable" });
   });
 
-  const handleAuth = toNodeHandler(auth);
   app.all("/api/auth/*splat", (req, res) => {
     // The Node adapter passes headers to Better Auth. Only the transport,
     // never the caller or an unconfigured proxy, supplies this identity.
     req.headers[peerHeader] = req.socket.remoteAddress;
-    return handleAuth(req, res);
+    return toNodeHandler(async (request) => {
+      const response = await auth.handler(request);
+      // Classify the library's completed response once, not its raw diagnostics
+      // (development builds can log the same database exception twice).
+      if (
+        response.status === 422 &&
+        response.headers.get("content-type")?.includes("application/json")
+      ) {
+        const failure = await response
+          .clone()
+          .json()
+          .catch(() => null);
+        if (failure?.code === "FAILED_TO_CREATE_USER")
+          logger.error({ event: "account_creation_failed" });
+      }
+      if (response.status !== 500) return response;
+      // Preserve cookie deletions already issued by Better Auth, including
+      // their original scope, without forwarding a fresh session or error body.
+      for (const cookie of response.headers.getSetCookie()) {
+        if (/^[^=;]+=;/.test(cookie) && /;\s*Max-Age=0(?:;|$)/i.test(cookie))
+          res.append("Set-Cookie", cookie);
+      }
+      throw new Error("Authentication request failed");
+    })(req, res);
   });
   app.use(
     "/v1",
@@ -82,25 +139,9 @@ export function createApp(
         res.append("Set-Cookie", cookie);
       return session?.user.id ?? null;
     }),
+    apiErrorHandler(logger, "/v1"),
   );
-  const handleError: ErrorRequestHandler = (error, _req, res, next) => {
-    if (res.headersSent) {
-      next(error);
-      return;
-    }
-    if (error instanceof AdmissionBusy) {
-      res.set("Retry-After", "1").status(429).json({ error: "admission_busy" });
-      return;
-    }
-    let status = 500;
-    if ([400, 413, 415].includes(error.status)) status = error.status;
-    // PostgreSQL rejects NUL characters and invalid Unicode in text or jsonb.
-    if (["22P05", "22021", "22P02"].includes(error.code)) status = 400;
-    res
-      .status(status)
-      .json({ error: status === 500 ? "internal_error" : "invalid_request" });
-  };
-  app.use(handleError);
+  app.use(apiErrorHandler(logger, ""));
   app.use(
     express.static(
       fileURLToPath(new URL("../../dashboard/out/", import.meta.url)),
