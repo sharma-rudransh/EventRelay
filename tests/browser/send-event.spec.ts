@@ -130,7 +130,10 @@ test("a double click, lost response and retry keep one submission; Send another 
 }) => {
   const org = randomUUID();
   await page.route("**/v1/organizations", (r) =>
-    r.fulfill({ json: [{ id: org, name: "Orders", role: "owner" }] }),
+    r.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [{ id: org, name: "Orders", role: "owner" }],
+    }),
   );
   await page.route(`**/${org}/dashboard*`, (r) =>
     r.fulfill({ json: { events: [], endpoints: [], detail: null } }),

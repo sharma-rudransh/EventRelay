@@ -322,7 +322,11 @@ it("publishes from an owner session with normal fan-out, duplicate handling and 
   const key = randomUUID();
   const payload = { type: "order.created", data: { note: "x".repeat(9000) } };
   const send = (user: string | null, id = key) =>
-    client(user).post(`${root}/events`).set(header).set("Idempotency-Key", id);
+    client(user)
+      .post(`${root}/events`)
+      .set(header)
+      .set("Idempotency-Key", id)
+      .set("X-EventRelay-Expected-User", user ?? owner);
   await client(owner)
     .post(`${root}/members`)
     .set(header)
@@ -336,7 +340,31 @@ it("publishes from an owner session with normal fan-out, duplicate handling and 
       .expect(201);
   await send(null).send(payload).expect(401);
   await client(owner).post(`${root}/events`).send(payload).expect(403);
+  // A valid session, including a second owner of the same org, cannot use a
+  // draft composed by a different account. Check both new and settled keys.
+  await pool.query(
+    "INSERT INTO memberships (organization_id,user_id,role) VALUES ($1,$2,'owner')",
+    [org, outsider],
+  );
+  await client(owner)
+    .post(`${root}/events`)
+    .set(header)
+    .set("Idempotency-Key", key)
+    .send(payload)
+    .expect(412);
+  const stale = () =>
+    send(outsider)
+      .set("X-EventRelay-Expected-User", owner)
+      .send(payload)
+      .expect(412, { error: "session_account_mismatch" });
+  await stale();
   const accepted = await send(owner).send(payload).expect(202);
+  await stale();
+  await send(outsider).send(payload).expect(200, accepted.body);
+  await pool.query(
+    "DELETE FROM memberships WHERE organization_id=$1 AND user_id=$2",
+    [org, outsider],
+  );
   await send(owner).send(payload).expect(200, accepted.body);
   await send(owner)
     .send({ ...payload, data: {} })

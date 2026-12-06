@@ -15,6 +15,7 @@ export type Submission = {
   rejection?: string;
 };
 export type SubmissionRecovery = {
+  userId: string;
   current?: Submission;
   update: Dispatch<SetStateAction<Submission | undefined>>;
 };
@@ -23,14 +24,14 @@ export function SendEvent({
   root,
   inspect,
   recovery,
+  refreshAccount,
 }: {
   root: string;
   inspect: (id: string) => void;
-  recovery?: SubmissionRecovery;
+  recovery: SubmissionRecovery;
+  refreshAccount: () => Promise<void>;
 }) {
-  const [local, setLocal] = useState<Submission>();
-  const draft = recovery ? recovery.current : local;
-  const update = recovery?.update ?? setLocal;
+  const { current: draft, update } = recovery;
   const pending = draft?.rejection ? undefined : draft;
   const [type, setType] = useState(draft?.body.type ?? "");
   const [text, setText] = useState(() =>
@@ -107,12 +108,24 @@ export function SendEvent({
         "POST",
         submission.body,
         undefined,
-        submission.key,
+        { key: submission.key, expectedUser: recovery.userId },
       );
       if (!mounted.current) return;
       update((current) => (current === attempt ? undefined : current));
       setAccepted(id);
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 412 &&
+        err.code === "session_account_mismatch"
+      ) {
+        // Keep the original owner's key: this refusal says nothing about an earlier attempt.
+        if (mounted.current) {
+          setError("The signed-in account changed. Refreshing the workspace.");
+          await refreshAccount();
+        }
+        return;
+      }
       // These API responses reject this exact payload before it can be accepted.
       // Update its scoped draft even if another workspace is now on screen.
       if (

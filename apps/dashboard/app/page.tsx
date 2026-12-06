@@ -141,7 +141,11 @@ export default function Page() {
         key={scope}
         recovery={
           userId
-            ? { current: submissions.get(scope), update: updateSubmission }
+            ? {
+                userId,
+                current: submissions.get(scope),
+                update: updateSubmission,
+              }
             : undefined
         }
         org={orgs.find((o) => o.id === org)!}

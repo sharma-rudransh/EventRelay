@@ -735,12 +735,13 @@ export function Workspace({
               </div>
             </>
           )}
-          {owner && (
+          {owner && recovery && (
             <div hidden={view !== "Events"}>
               <SendEvent
                 root={root}
                 inspect={inspectEvent}
                 recovery={recovery}
+                refreshAccount={resetSession}
               />
             </div>
           )}

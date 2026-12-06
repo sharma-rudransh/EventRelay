@@ -47,7 +47,7 @@ async function request(
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-  idempotencyKey?: string,
+  publish?: { key: string; expectedUser: string },
 ): Promise<Response> {
   const response = await fetch(path, {
     method,
@@ -59,7 +59,10 @@ async function request(
         : {
             "Content-Type": "application/json",
             "X-EventRelay-Request": "1",
-            ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+            ...(publish && {
+              "Idempotency-Key": publish.key,
+              "X-EventRelay-Expected-User": publish.expectedUser,
+            }),
           },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -79,9 +82,9 @@ export async function api<T>(
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-  idempotencyKey?: string,
+  publish?: { key: string; expectedUser: string },
 ): Promise<T> {
-  const response = await request(path, method, body, signal, idempotencyKey);
+  const response = await request(path, method, body, signal, publish);
   return response.status === 204 ? (undefined as T) : response.json();
 }
 export async function memberships() {

@@ -220,6 +220,11 @@ paths:
         - Session: []
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+        - name: X-EventRelay-Expected-User
+          in: header
+          required: true
+          description: Account ID returned by the memberships request when the workspace opened. Send the same value on retry. The session independently establishes identity and ownership.
+          schema: { type: string }
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         $ref: "#/components/requestBodies/EventPublish"
@@ -239,6 +244,11 @@ paths:
         "403": { $ref: "#/components/responses/Status403" }
         "404": { $ref: "#/components/responses/Status404" }
         "409": { $ref: "#/components/responses/Status409" }
+        "412":
+          description: Expected account is missing or does not match the current session. This attempt did not publish; refresh memberships before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "413": { $ref: "#/components/responses/Status413" }
         "415": { $ref: "#/components/responses/Status415" }
         "429": { $ref: "#/components/responses/Status429" }

@@ -182,8 +182,19 @@ export function tenantRoutes(
     }
     next();
   });
-  router.post("/organizations/:org/events", eventJson, (req, res) =>
-    publish(req, res, req.params.org, res.locals.userId),
+  router.post(
+    "/organizations/:org/events",
+    (req, res, next) => {
+      // A different tab may have replaced the session since the draft was opened.
+      // Identity comes from the session; the header is only a precondition.
+      if (req.get("X-EventRelay-Expected-User") !== res.locals.userId) {
+        res.status(412).json({ error: "session_account_mismatch" });
+        return;
+      }
+      next();
+    },
+    eventJson,
+    (req, res) => publish(req, res, req.params.org, res.locals.userId),
   );
   router.use("/organizations", json({ limit: "8kb" }));
   router.get("/organizations", async (_req, res) => {
