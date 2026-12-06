@@ -48,8 +48,12 @@ export async function publishEvent(
   key: string,
   type: string,
   data: Record<string, unknown>,
-  lab?: { owner: string; endpoint: string; scenario: "retry_once" | "reject" },
+  session?: {
+    owner: string;
+    lab?: { endpoint: string; scenario: "retry_once" | "reject" };
+  },
 ): Promise<PublishResult> {
+  const lab = session?.lab;
   const args = [org, key, type, JSON.stringify(data)];
   async function settled(
     connection: Pool | PoolClient,
@@ -63,13 +67,14 @@ export async function publishEvent(
         ? { status: 200, id: prior.rows[0].id }
         : { status: 409 };
   }
-  const existing = !lab && (await settled(db));
+  // Session callers must pass the owner check even for an already accepted key.
+  const existing = !session && (await settled(db));
   if (existing) return existing;
   return admissionTransaction<PublishResult>(
     db,
-    lab ? `${org}/${lab.owner}` : org,
+    session ? `${org}/${session.owner}` : org,
     async (tx) => {
-      if (!(await lockTenant(tx, org, lab?.owner)))
+      if (!(await lockTenant(tx, org, session?.owner)))
         return { status: 404, error: "not_found" };
       const winner = await settled(tx);
       if (winner) return winner;

@@ -42,12 +42,13 @@ export class ApiError extends Error {
     this.code = code;
   }
 }
-export async function api<T>(
+async function request(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-): Promise<T> {
+  publish?: { key: string; expectedUser: string },
+): Promise<Response> {
   const response = await fetch(path, {
     method,
     cache: "no-store",
@@ -55,7 +56,14 @@ export async function api<T>(
     headers:
       method === "GET"
         ? {}
-        : { "Content-Type": "application/json", "X-EventRelay-Request": "1" },
+        : {
+            "Content-Type": "application/json",
+            "X-EventRelay-Request": "1",
+            ...(publish && {
+              "Idempotency-Key": publish.key,
+              "X-EventRelay-Expected-User": publish.expectedUser,
+            }),
+          },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
@@ -64,10 +72,27 @@ export async function api<T>(
       response.status,
       result.message ??
         String(result.error ?? response.statusText).replaceAll("_", " "),
-      result.code,
+      result.code ?? result.error,
     );
   }
+  return response;
+}
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+  publish?: { key: string; expectedUser: string },
+): Promise<T> {
+  const response = await request(path, method, body, signal, publish);
   return response.status === 204 ? (undefined as T) : response.json();
+}
+export async function memberships() {
+  const response = await request("/v1/organizations");
+  return {
+    userId: response.headers.get("X-EventRelay-User-ID"),
+    list: (await response.json()) as Org[],
+  };
 }
 export function message(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";

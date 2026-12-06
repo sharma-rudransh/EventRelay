@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import {
+  test,
+  expect,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
 declare global {
   interface Window {
     recordPolicyViolation(directive: string): Promise<void>;
@@ -38,10 +43,69 @@ async function account(
   return (await r.json()).user.id as string;
 }
 
+async function checkStaleTab(
+  page: Page,
+  root: string,
+  first: string,
+  second: string,
+  credentials: { email: string; password: string },
+) {
+  const session = page.context().request;
+  await page.goto("/");
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByText("Send event", { exact: true }).click();
+  await page.getByLabel("Event type", { exact: true }).fill("stale.draft");
+  // Original request never reaches the API, but the sender cannot know that.
+  await page.route(`**${root}/events`, (r) => r.abort("failed"), { times: 1 });
+  await page.getByRole("button", { name: "Publish event" }).click();
+  const retry = page.getByRole("button", { name: "Retry submission" });
+  await expect(retry).toBeVisible();
+  // Model a background tab whose dashboard poll misses the brief sign-out.
+  const lastSnapshot = await (await session.get(`${root}/dashboard`)).json();
+  await page.route(`**${root}/dashboard*`, (r) =>
+    r.fulfill({ json: lastSnapshot }),
+  );
+  const otherTab = await page.context().newPage();
+  await otherTab.goto("/");
+  await otherTab.getByRole("button", { name: "Sign out" }).click();
+  await otherTab.getByLabel("Email", { exact: true }).fill(credentials.email);
+  await otherTab
+    .getByLabel("Password", { exact: true })
+    .fill(credentials.password);
+  await otherTab.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(
+    otherTab.getByRole("button", { name: "Events", exact: true }),
+  ).toBeVisible();
+  const refresh = page.waitForResponse(
+    (r) => r.url().endsWith("/v1/organizations") && r.status() === 200,
+  );
+  const refusal = page.waitForResponse((r) =>
+    r.url().endsWith(`${root}/events`),
+  );
+  await retry.click();
+  const result = await refusal;
+  expect(result.request().headers()["x-eventrelay-expected-user"]).toBe(first);
+  expect(result.status()).toBe(412);
+  expect(await (await refresh).headerValue("x-eventrelay-user-id")).toBe(
+    second,
+  );
+  await expect(retry).toHaveCount(0);
+  const snapshot = await session.get(`${root}/dashboard`);
+  expect(snapshot.status()).toBe(200);
+  expect(
+    (await snapshot.json()).events.map((e: { id: string }) => e.id),
+  ).toEqual(lastSnapshot.events.map((e: { id: string }) => e.id));
+}
+
 test("ordinary publishes cannot select lab behavior, and pausing a subscription preserves earlier deliveries", async ({
-  request,
+  page,
 }) => {
-  await account(request);
+  const request = page.context().request;
+  const credentials = {
+    email: randomUUID() + "@example.test",
+    password: password(),
+  };
+  await account(request, credentials);
   const { id: org } = await (
     await request.post("/v1/organizations", {
       headers,
@@ -101,6 +165,69 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   expect(await deliveries(first)).toMatchObject([
     { state: "delivered", count: 1 },
   ]);
+
+  // A dashboard send after resuming must go through the real worker too.
+  expect(
+    (
+      await request.patch(`${path}/endpoints/${endpoint}`, {
+        headers,
+        data: { enabled: true },
+      })
+    ).status(),
+  ).toBe(204);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByText("Send event", { exact: true }).click();
+  await page.getByLabel("Event type", { exact: true }).fill("lab.reject");
+  // The first validation response is lost. The same payload is definitively
+  // rejected on retry and must be editable before sending a corrected event.
+  const dataField = page.getByLabel("Event data (JSON)");
+  await dataField.fill('{"nested":'.repeat(70) + "0" + "}".repeat(70));
+  await page.route(
+    `**${path}/events`,
+    async (route) => {
+      expect((await route.fetch()).status()).toBe(400);
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Publish event" }).click();
+  await page.getByRole("button", { name: "Retry submission" }).click();
+  await expect(page.locator(".event-compose").getByRole("alert")).toContainText(
+    "Edit the payload",
+  );
+  await expect(dataField).toBeEditable();
+  await dataField.fill("{}");
+  let committedId = "";
+  await page.route(
+    `**${path}/events`,
+    async (route) => {
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(202);
+      committedId = (await committed.json()).id;
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Publish event" }).click();
+  await expect(
+    page.getByRole("button", { name: "Retry submission" }),
+  ).toBeVisible();
+  // Lose the session after the DB commit, so workspace polling returns us to sign-in.
+  await page.context().clearCookies();
+  await page.getByLabel("Email", { exact: true }).fill(credentials.email);
+  await page.getByLabel("Password", { exact: true }).fill(credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByText("Send event", { exact: true }).click();
+  await page.getByRole("button", { name: "Retry submission" }).click();
+  await page
+    .getByRole("button", { name: "Inspect event", exact: true })
+    .click();
+  await expect(page.locator(".inspect-title code")).toHaveText(committedId);
+  await expect(page.getByText("HTTP 200", { exact: true })).toBeVisible();
+  const { events } = await (await request.get(`${path}/dashboard`)).json();
+  expect(events).toHaveLength(3);
 });
 test("signed receiver fails, retries successfully, then the console catches up after a disconnect", async ({
   page,
@@ -150,7 +277,9 @@ test("signed receiver fails, retries successfully, then the console catches up a
   await page
     .getByRole("button", { name: "Manage endpoints", exact: true })
     .click();
-  await page.getByLabel("Event type").fill("order.created");
+  await page
+    .getByRole("textbox", { name: "Event type", exact: true })
+    .fill("order.created");
   await page.getByRole("button", { name: "Add endpoint" }).click();
   await page.getByRole("button", { name: "Pause order.created" }).click();
   await page.getByRole("button", { name: "Resume order.created" }).click();
@@ -444,12 +573,13 @@ test("long organization names truncate and switching organizations works in both
   await expect(label).toHaveText(names[1]);
 });
 
-test("members can inspect the dashboard but only owners can change subscriptions or run the lab", async ({
+test("members can inspect but cannot run owner actions, including a stale tab's publish retry", async ({
   request,
+  page,
   playwright,
   baseURL,
 }) => {
-  await account(request);
+  const owner = await account(request);
   const org = await (
     await request.post("/v1/organizations", {
       headers,
@@ -466,7 +596,11 @@ test("members can inspect the dashboard but only owners can change subscriptions
   const peer = await playwright.request.newContext({ baseURL });
   try {
     expect((await peer.get(path + "/dashboard")).status()).toBe(401);
-    const user = await account(peer);
+    const credentials = {
+      email: randomUUID() + "@example.test",
+      password: password(),
+    };
+    const user = await account(peer, credentials);
     expect((await peer.get(path + "/dashboard")).status()).toBe(404);
     expect(
       (
@@ -521,6 +655,8 @@ test("members can inspect the dashboard but only owners can change subscriptions
         })
       ).status(),
     ).toBe(404);
+    await page.context().addCookies((await request.storageState()).cookies);
+    await checkStaleTab(page, path, owner, user, credentials);
   } finally {
     await peer.dispose();
   }

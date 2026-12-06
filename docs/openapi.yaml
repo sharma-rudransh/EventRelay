@@ -207,29 +207,52 @@ paths:
         "429":
           $ref: "#/components/responses/Status429"
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - type
-                - data
-              properties:
-                type:
-                  type: string
-                  minLength: 1
-                  maxLength: 128
-                data:
-                  type: object
-                  additionalProperties: true
+        $ref: "#/components/requestBodies/EventPublish"
       parameters:
-        - name: Idempotency-Key
+        - $ref: "#/components/parameters/IdempotencyKey"
+  /v1/organizations/{org}/events:
+    parameters:
+      - $ref: "#/components/parameters/org"
+    post:
+      summary: Publish an ordinary event as an organization owner
+      description: Uses the same matching subscriptions, organization limits and idempotency namespace as POST /v1/events. Send up to 64 KiB of uncompressed JSON.
+      security:
+        - Session: []
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+        - name: X-EventRelay-Expected-User
           in: header
           required: true
-          schema:
-            type: string
-            pattern: ^[A-Za-z0-9._:-]{1,128}$
+          description: Account ID returned by the memberships request when the workspace opened. Send the same value on retry. The session independently establishes identity and ownership.
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        $ref: "#/components/requestBodies/EventPublish"
+      responses:
+        "200":
+          description: Identical event already accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Id" }
+        "202":
+          description: New event accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Id" }
+        "400": { $ref: "#/components/responses/Status400" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "403": { $ref: "#/components/responses/Status403" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "409": { $ref: "#/components/responses/Status409" }
+        "412":
+          description: Expected account is missing or does not match the current session. This attempt did not publish; refresh memberships before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/Status413" }
+        "415": { $ref: "#/components/responses/Status415" }
+        "429": { $ref: "#/components/responses/Status429" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /v1/events/{id}:
     parameters:
       - $ref: "#/components/parameters/id"
@@ -291,6 +314,10 @@ paths:
           $ref: "#/components/responses/InternalError"
         "200":
           description: Memberships
+          headers:
+            X-EventRelay-User-ID:
+              description: Signed-in account that owns this membership list.
+              schema: { type: string }
           content:
             application/json:
               schema:
@@ -742,6 +769,17 @@ paths:
             type: string
             format: uuid
 components:
+  requestBodies:
+    EventPublish:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [type, data]
+            properties:
+              type: { type: string, minLength: 1, maxLength: 128 }
+              data: { type: object, additionalProperties: true }
   securitySchemes:
     Session:
       type: apiKey
@@ -753,6 +791,13 @@ components:
       scheme: bearer
       description: Organization key issued with either events:read or events:publish scope.
   parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9._:-]{1,128}$
     MutationHeader:
       name: X-EventRelay-Request
       in: header
