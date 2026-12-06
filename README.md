@@ -31,6 +31,8 @@ The first command runs the migrations and waits for the core services, including
 
 For native Node development, start only the database with `docker compose up --wait db`, then run `npm.cmd run db:migrate`. In separate terminals start `npm.cmd run start:api`, `npm.cmd run start:receiver` and `npm.cmd run start:worker`. Use `npm` outside Windows. When upgrading an existing installation, stop the application services before migrating; restart them together with matching code and webhook keys. Older workers are incompatible with the delivery states introduced in migration 005.
 
+If migration fails with `canceling statement due to lock timeout` (`55P03`), the pending batch has rolled back. The migrator waits at most three seconds **per lock acquisition**, including when another migrator is running. A shorter configured lock timeout still applies. Let the competing transaction finish, then rerun the migration before starting the application. An index build can take longer once it has its locks; plan a maintenance window for populated upgrades.
+
 ## Exercise the services
 
 The [OpenAPI contract](docs/openapi.yaml) describes the public API and the session calls used by the dashboard. Run `npm run check:openapi` to validate it locally.
