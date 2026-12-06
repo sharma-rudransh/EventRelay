@@ -11,6 +11,14 @@ Use the [local setup](../README.md#run-locally) and open the dashboard at <http:
 
 Use synthetic payloads for a shared screen or recording. Members can inspect the full payload of events in their organization. The demo binds the API and database to loopback and keeps the receiver inside Compose. Public hosting would require a persistent PostgreSQL volume, an always-running worker, HTTPS and a review of sign-up and data visibility.
 
+## Rehearse a publisher rollback across migration 007
+
+Run `node scripts/rehearse-publisher-rollback.mjs` with Node 24, the project's dependencies, local Docker with the `postgres:18` image, and Git history containing `96a2a79` and `17e4f29`. The script loads the historical publisher and migration functions from those commits without switching branches. It creates a loopback-only container and restores into a second, empty database, leaving the source available for comparison. On normal exit it removes the container and its volumes. If the process is killed, remove only the disposable container whose ID it printed.
+
+In the local rehearsal, a schema-006 custom-format dump contained one event, two deliveries and one recorded HTTP 200 attempt. After the backup, the owner paused one of the two endpoints on schema 007. With publishing and worker claims stopped, `pg_restore` recovered the schema-006 migration ledger, endpoints, event, deliveries and attempt exactly as captured. The pause was newer than the backup: upgrading the restored database to 007 enabled both endpoints.
+
+Before resuming publication, the owner reapplied the saved pause. Retrying the original key returned the original event ID; a fresh publish queued only the enabled endpoint. Existing deliveries and attempt history were unchanged. This is a publisher/database rehearsal with synthetic data and a recorded test outcome, not an HTTP delivery or a full installation restore. There were no post-backup events to reconcile in this fixture. In a real rollback, account for those events, attempts and downstream effects before restarting workers.
+
 ## Verify automatic recovery after a receiver outage
 
 With the `PG*` settings pointed at a disposable PostgreSQL 18 database, run `npm run check:retry-outages`. Allow about 10–15 minutes. Each case uses its own temporary schema, signing key and local receiver. The worker first verifies signing readiness, then the listener closes for 10, 60 or 600 seconds. The script queues one event per case and polls the real worker without moving clocks, changing scheduled times or replaying the event.

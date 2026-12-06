@@ -71,6 +71,8 @@ An application-only downgrade across migration 005 is unsupported: pre-005 worke
 
 During a rollback across migration 007, keep event publishing stopped while an older publisher is deployed. That publisher ignores saved subscription pauses and can create deliveries for disabled endpoints. Resume publishing after a compatible version is running and the owner has checked the paused subscriptions. Any deliveries already created keep their destination.
 
+A pre-007 backup cannot contain endpoint pauses. Before restoring it, save the paused endpoint IDs with their organization IDs and reconcile any events or attempts newer than the backup. After upgrading again, reapply the pauses before reopening publishing: migration 007 enables existing endpoints by default. See the [rollback rehearsal](docs/release.md#rehearse-a-publisher-rollback-across-migration-007).
+
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
 
