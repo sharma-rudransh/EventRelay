@@ -141,9 +141,9 @@ it("keeps a timed-out worker completion and its attempt atomic, then recovers th
   ).toEqual([{ outcome: "abandoned" }, { outcome: "delivered" }]);
 });
 
-it.each(["live", "expired"] as const)(
-  "records a receiver acknowledgment only under its original lease: %s",
-  async (lease) => {
+it.each(["delayed checkout", "expired lease", "rate limited"] as const)(
+  "records a receiver response under contention: %s",
+  async (scenario) => {
     const event = await publishEvent(api, org, randomUUID(), "test", {});
     let sends = 0;
     const receiver = createServer((_req, res) => {
@@ -152,6 +152,19 @@ it.each(["live", "expired"] as const)(
     await once(receiver, "listening");
     const url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/webhooks`;
     const holder = await admin.connect();
+    // Occupy every worker connection, then advance the local monotonic clock
+    // during checkout only. The database grants a fresh, real lease afterwards.
+    const held =
+      scenario === "delayed checkout"
+        ? await Promise.all(Array.from({ length: 5 }, () => worker.connect()))
+        : [];
+    const monotonic = performance.now.bind(performance);
+    let offset = 0;
+    const clock = held.length
+      ? vi
+          .spyOn(performance, "now")
+          .mockImplementation(() => monotonic() + offset)
+      : undefined;
     // pg-pool reports the actual failed statement; release the lock only once
     // we know the worker hit its configured timeout, not after a guessed sleep.
     let timedOut = false;
@@ -166,16 +179,32 @@ it.each(["live", "expired"] as const)(
       (err: unknown) => err,
     );
     try {
+      if (held.length) {
+        expect(worker.waitingCount).toBe(1);
+        offset = 31_000;
+        held.splice(0).forEach((client) => client.release());
+      }
       const [, res] = (await received) as [unknown, ServerResponse];
       await holder.query("BEGIN");
-      // The retry window closes during this send; a later reclaim cannot resend.
-      await holder.query(
-        `UPDATE deliveries SET retry_until=clock_timestamp() WHERE event_id=$1`,
-        [event.id],
-      );
-      res.writeHead(204).end();
+      let due: Date | undefined;
+      if (scenario === "rate limited") {
+        const result = await holder.query<{ due: Date }>(
+          `SELECT date_trunc('second',clock_timestamp()) + interval '5 minutes' AS due
+           FROM deliveries WHERE event_id=$1 FOR UPDATE`,
+          [event.id],
+        );
+        due = result.rows[0].due;
+        res.writeHead(429, { "Retry-After": due.toUTCString() }).end();
+      } else {
+        // The retry window closes during this send; a later reclaim cannot resend.
+        await holder.query(
+          `UPDATE deliveries SET retry_until=clock_timestamp() WHERE event_id=$1`,
+          [event.id],
+        );
+        res.writeHead(204).end();
+      }
       await expect.poll(() => timedOut, { timeout: 5000 }).toBe(true);
-      if (lease === "expired") {
+      if (scenario === "expired lease") {
         await holder.query(
           `UPDATE deliveries SET available_at=clock_timestamp() WHERE event_id=$1`,
           [event.id],
@@ -183,29 +212,50 @@ it.each(["live", "expired"] as const)(
       }
       await holder.query("COMMIT");
       expect(await finishing).toBe(true);
-      if (lease === "expired") expect(await claimDelivery(worker)).toBeNull();
+      if (scenario === "expired lease")
+        expect(await claimDelivery(worker)).toBeNull();
       const history = await admin.query(
         `SELECT d.state, a.number, a.outcome, a.http_status FROM deliveries d
          JOIN delivery_attempts a ON a.delivery_id=d.id WHERE d.event_id=$1`,
         [event.id],
       );
       expect(history.rows).toEqual([
-        lease === "live"
+        scenario === "rate limited"
           ? {
-              state: "delivered",
+              state: "retry_wait",
               number: 1,
-              outcome: "delivered",
-              http_status: 204,
+              outcome: "failed",
+              http_status: 429,
             }
-          : {
-              state: "dead_letter",
-              number: 1,
-              outcome: "abandoned",
-              http_status: null,
-            },
+          : scenario === "delayed checkout"
+            ? {
+                state: "delivered",
+                number: 1,
+                outcome: "delivered",
+                http_status: 204,
+              }
+            : {
+                state: "dead_letter",
+                number: 1,
+                outcome: "abandoned",
+                http_status: null,
+              },
       ]);
+      if (due) {
+        expect(
+          (
+            await admin.query(
+              "SELECT available_at FROM deliveries WHERE event_id=$1",
+              [event.id],
+            )
+          ).rows[0].available_at,
+        ).toEqual(due);
+        expect(await claimDelivery(worker)).toBeUndefined();
+      }
       expect(sends).toBe(1);
     } finally {
+      held.forEach((client) => client.release());
+      clock?.mockRestore();
       worker.off("release", observe);
       await holder.query("ROLLBACK");
       holder.release();

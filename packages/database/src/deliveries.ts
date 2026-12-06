@@ -3,7 +3,7 @@ import { admissionTransaction, fitsQueue, lockTenant } from "./admission.ts";
 
 const maxBackoffMs = 300_000;
 const maxReceiverWaitMs = 900_000;
-export const deliveryLeaseMs = 30_000;
+const deliveryLeaseMs = 30_000;
 
 // Allow a delta in seconds or a standard HTTP date. Never pass an unbounded
 // number or an unvalidated timestamp to SQL. DB time interprets absolute dates.
@@ -31,7 +31,7 @@ export interface Claim {
 
 export async function claimDelivery(db: Pool) {
   const result = await db.query<
-    Claim & { state: "processing" | "dead_letter" }
+    Claim & { state: "processing" | "dead_letter"; lease_remaining_ms: number }
   >(
     `WITH candidate AS (
        SELECT id, attempt_count AS previous_number,
@@ -56,7 +56,9 @@ export async function claimDelivery(db: Pool) {
           CASE WHEN state='dead_letter' THEN clock_timestamp() END,
           CASE WHEN state='dead_letter' THEN 'abandoned' END
         FROM claimed WHERE attempt_count > previous_number
-      ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt, ep.url, e.type, e.data, e.lab_scenario
+      ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt,
+          greatest(0, extract(epoch FROM c.available_at - clock_timestamp()) * 1000)::int AS lease_remaining_ms,
+          ep.url, e.type, e.data, e.lab_scenario
          FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id`,
     [deliveryLeaseMs],
   );
