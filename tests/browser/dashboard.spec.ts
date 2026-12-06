@@ -79,7 +79,9 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   async function deliveries(event: string) {
     const snapshot = await request.get(path + "/dashboard?event=" + event);
     expect(snapshot.status()).toBe(200);
-    return (await snapshot.json()).detail.deliveries;
+    const { detail } = await snapshot.json();
+    expect(detail.lab_scenario).toBeNull();
+    return detail.deliveries;
   }
   const first = await publish();
   await expect
@@ -174,6 +176,15 @@ test("signed receiver fails, retries successfully, then the console catches up a
       .toBe(color);
   }
   await expect(page.getByText("delivered", { exact: true })).toBeVisible();
+  const scenario = page.getByRole("combobox", {
+    name: "Scenario",
+    exact: true,
+  });
+  await scenario.selectOption("reject");
+  await expect(
+    page.getByText(/Temporary failure — Matched: HTTP 503/),
+  ).toBeVisible();
+  await scenario.selectOption("retry_once");
   await page.screenshot({
     path: test.info().outputPath("failure-lab.png"),
     fullPage: true,
@@ -214,6 +225,9 @@ test("signed receiver fails, retries successfully, then the console catches up a
     await expect(page.getByText(first, { exact: true })).toBeVisible();
     await page.getByRole("button", { name: /lab\.reject/ }).click();
     await expect(page.getByText("HTTP 410", { exact: true })).toBeVisible();
+    await expect(
+      page.getByText(/Permanent rejection — Matched: HTTP 410/),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Replay delivery" }).click();
     await expect(
       page.getByRole("listitem").filter({ hasText: "Attempt 2" }),

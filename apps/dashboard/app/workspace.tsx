@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { labResult } from "./lab-result";
 import {
   Activity,
   ArrowDownLeft,
@@ -284,6 +285,17 @@ export function Workspace({
                 <p className="muted">
                   Endpoint {shortId(d.endpoint)} · {d.count} attempts
                 </p>
+                {detail.lab_scenario && (
+                  <p aria-live="polite">
+                    <strong>
+                      {detail.lab_scenario === "retry_once"
+                        ? "Temporary failure"
+                        : "Permanent rejection"}
+                    </strong>
+                    {" — "}
+                    {labResult(detail.lab_scenario, d)}
+                  </p>
+                )}
                 <ol className="attempts">
                   {[...d.attempts]
                     .sort((a, b) => a.number - b.number)
