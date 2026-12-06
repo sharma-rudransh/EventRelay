@@ -90,6 +90,23 @@ There were 165 HTTP 429 responses during publishing; k6 respected `Retry-After`.
 
 Delivery p95 was 1,724 ms versus 403 and 209 ms in the earlier runs. All three percentiles increased. The run sizes, traffic patterns and receiver persistence differed, so the comparison does not isolate a cause. In a separate check on a fresh Docker volume, we timed only `receiverReceipts.accept()` (SQLite insert, counter trigger and commit): 100 warm-up calls, then 1,200 sequential unique delivery IDs for one event type, Node 24.23, DELETE journal, synchronous FULL. Nearest-rank p50/p95/p99 were **6.15/11.57/21.60 ms**. This excludes HTTP, queueing and concurrent work. One isolated write did not take seconds, but serialized writes can delay a burst. Distinguishing that backlog from worker polling or database waits requires timing enqueue-to-claim, receiver processing and completion during the same workload.
 
+## How a slow tenant affects another tenant's deliveries
+
+In this local burst test, delaying only the neighboring tenant increased the probe tenant's p95 queue wait in both passes. Three worker loops reduced the delay but did not isolate the tenants.
+
+| Worker loops | Neighbor delay | Probe queue p95, pass 1 / 2 | Probe delivery p95, pass 1 / 2 |
+| -----------: | -------------: | --------------------------: | -----------------------------: |
+|            1 |           0 ms |               0.91 / 0.94 s |                  0.92 / 0.95 s |
+|            1 |         150 ms |               4.17 / 4.16 s |                  4.18 / 4.17 s |
+|            3 |           0 ms |               0.79 / 0.79 s |                  0.81 / 0.80 s |
+|            3 |         150 ms |               1.35 / 1.31 s |                  1.36 / 1.32 s |
+
+**Reproduce:** With Node 24, the locked dependencies, Docker running locally and the `postgres:18` image already present, run `node scripts/measure-tenant-latency.mjs`. It creates its own loopback-only PostgreSQL container and removes it on exit. If the runner is forcibly terminated, stop only the disposable container ID it printed. Output includes both tenants' p50 and p95 in milliseconds.
+
+**Method:** Tested at `d186ba0` on Windows with Node 24.23.0 and PostgreSQL 18.7. Each case alternated 24 probe and 24 neighbor events across two fresh organizations with one subscription each. All 48 were admitted through `publishEvent` before draining began. One or three `verifiedWorker` loops ran in the same Node process with separate database pools and a signed loopback receiver backed by in-memory SQLite. Only the neighbor's webhook handler was delayed. The second pass reversed the order of the four cases. Across eight bursts, all 384 events produced one receiver request, one receipt and one recorded first-attempt HTTP 200.
+
+**Interpretation:** Queue wait is PostgreSQL event creation to attempt start; delivery latency is creation to recorded finish. Both include the time spent filling the burst before the workers start. Each p95 is the 23rd of 24 sorted observations for that tenant and case, not a pooled percentile. The extra wait for the probe tenant was mainly before its worker claimed the delivery. These results describe a preloaded burst, not continuous traffic, production throughput or a fairness guarantee. They do not by themselves justify changing the scheduler or worker defaults.
+
 ## Dashboard snapshot at growing event counts
 
 On December 3, 2026, we compared the full dashboard SQL from `be136d2` (migration 008) with the tenant-scoped ordered lookup (migration 009). We used PostgreSQL 18.7 in a disposable local Docker container. Two organizations owned 99% and 1% of events respectively, with one endpoint each. Every event had one successful delivery and one attempt. Batches of 128 event sequence numbers shared a timestamp to exercise the UUID tie-break.
