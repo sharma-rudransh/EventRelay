@@ -39,6 +39,10 @@ The [OpenAPI contract](docs/openapi.yaml) describes the public API and the sessi
 
 **Retry a failed sign-out:** If the API cannot confirm session deletion, it logs `session_deletion_failed` and returns `503` with `Retry-After: 1`. The browser keeps its cookie so it can retry the same sign-out request. Treat the session as active until sign-out succeeds.
 
+**Trace a worker attempt:** Find the event ID from the dashboard in `docker compose logs worker`. A `delivery_attempt_failed` record means PostgreSQL recorded a failed attempt, not necessarily a dead letter. Use `deliveryId` and `attempt` to match the history; `workerId` identifies the worker process. `httpStatus` is the observed response or `null`. The `reason` distinguishes HTTP responses, blocked destinations and recognized transport errors such as DNS, TLS, timeout or connection refusal; an unrecognized transport error stays `transport_unknown`.
+
+`stale_completion` means PostgreSQL rejected a write because the attempt no longer owned a live lease. `completion_unconfirmed` means the database write ended in an error; check the delivery history before assuming the outcome. Completion retries emit at most one of these attempt records per send. Recorded successes and empty polls are quiet. The records omit payloads, URLs, headers, keys and raw error messages.
+
 With signup enabled, `account_creation_failed` distinguishes a failed account write from an ordinary duplicate signup, even though both return 422. If expired-session cleanup fails, the API returns a generic 500 with a request ID and preserves Better Auth’s cookie expirations so the browser can discard the stale session.
 
 For a [local demo and reproducible release benchmark](docs/release.md), use the dashboard with synthetic data or run `npm run check:release` against a fresh, disposable Compose project.

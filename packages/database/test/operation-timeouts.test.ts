@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Pool } from "pg";
+import pino from "pino";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { admissionTransaction } from "../src/admission.ts";
 import { claimDelivery, finishDelivery } from "../src/deliveries.ts";
@@ -170,10 +171,19 @@ it.each([
     status: null,
     number: 7,
   },
+  {
+    scenario: "completion unavailable",
+    state: "processing",
+    outcome: null,
+    status: null,
+    number: 1,
+  },
 ])(
   "records a delivery outcome under contention: $scenario",
   async ({ scenario, state, outcome, status, number }) => {
-    const event = await publishEvent(api, org, randomUUID(), "test", {});
+    const event = await publishEvent(api, org, randomUUID(), "test", {
+      private: "payload-not-for-logs",
+    });
     // Build a later attempt using real claim/history transitions without
     // waiting through the preceding backoffs.
     for (let i = 1; i < number; i++) {
@@ -215,16 +225,32 @@ it.each([
     const received = once(receiver, "request", {
       signal: AbortSignal.timeout(5000),
     });
-    const finishing = deliverOne(worker, url, randomBytes(32)).catch(
-      (err: unknown) => err,
+    const logs: string[] = [];
+    const logger = pino(
+      { base: { workerId: "test-worker" }, timestamp: false },
+      {
+        write: (line) => {
+          logs.push(line);
+        },
+      },
     );
+    let drainUntil = Infinity;
+    const finishing = deliverOne(worker, url, randomBytes(32), {
+      logger,
+      drainDeadline: () => drainUntil,
+    }).catch((err: unknown) => err);
     try {
       if (held.length) {
         expect(worker.waitingCount).toBe(1);
         offset = 31_000;
         held.splice(0).forEach((client) => client.release());
       }
-      const [, res] = (await received) as [unknown, ServerResponse];
+      const [req, res] = (await received) as [
+        import("node:http").IncomingMessage,
+        ServerResponse,
+      ];
+      const deliveryId = req.headers["x-eventrelay-delivery-id"];
+      expect(deliveryId).toEqual(expect.any(String));
       await holder.query("BEGIN");
       let due: Date | undefined;
       if (scenario === "rate limited") {
@@ -247,6 +273,8 @@ it.each([
           `UPDATE deliveries SET retry_until=clock_timestamp() WHERE event_id=$1`,
           [event.id],
         );
+        if (scenario === "completion unavailable")
+          drainUntil = performance.now();
         res.writeHead(204).end();
       }
       await expect.poll(() => timedOut, { timeout: 5000 }).toBe(true);
@@ -257,7 +285,34 @@ it.each([
         );
       }
       await holder.query("COMMIT");
-      expect(await finishing).toBe(true);
+      if (scenario === "completion unavailable")
+        expect(await finishing).toMatchObject({ code: "55P03" });
+      else expect(await finishing).toBe(true);
+      // Check the actual serialized record, including the allowed field set:
+      // no payload, endpoint, signed headers, Retry-After, response body or raw errors.
+      const observed =
+        scenario === "transport failure" ? null : (status ?? 204);
+      expect(logs.map((line) => JSON.parse(line))).toEqual(
+        scenario === "delayed checkout"
+          ? []
+          : [
+              {
+                level: 40,
+                workerId: "test-worker",
+                eventId: event.id,
+                deliveryId,
+                attempt: number,
+                event:
+                  scenario === "completion unavailable"
+                    ? "completion_unconfirmed"
+                    : scenario === "expired lease"
+                      ? "stale_completion"
+                      : "delivery_attempt_failed",
+                httpStatus: observed,
+                reason: observed === null ? "connection_lost" : "http_response",
+              },
+            ],
+      );
       if (scenario === "expired lease")
         expect(await claimDelivery(worker)).toBeNull();
       const history = await admin.query(

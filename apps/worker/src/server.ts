@@ -1,4 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { randomUUID } from "node:crypto";
+import pino from "pino";
 import { pollHealthcheck } from "../../../packages/database/src/poll-health.ts";
 import { createPool } from "../../../packages/database/src/pool.ts";
 import { deliveryLeaseMs } from "../../../packages/database/src/deliveries.ts";
@@ -27,7 +29,10 @@ const receiver =
     ? "http://receiver:4000/webhooks"
     : undefined;
 let retryDelayMs = 500;
-const poll = verifiedWorker(db, receiver, key, () => drainUntil);
+const poll = verifiedWorker(db, receiver, key, {
+  drainDeadline: () => drainUntil,
+  logger: pino({ base: { workerId: randomUUID() } }),
+});
 // A successful empty poll is progress too. A responsive HTTP thread alone
 // cannot establish that a worker blocked on a database operation is polling.
 let lastPollMs = -Infinity;
