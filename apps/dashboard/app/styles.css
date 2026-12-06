@@ -935,6 +935,18 @@ pre {
   padding: 12px 20px;
   border-top: 1px solid var(--line);
 }
+.key-management,
+.key-secret {
+  display: grid;
+  gap: 16px;
+}
+.key-secret {
+  border-top: 1px solid var(--line);
+  padding: 18px 20px;
+}
+.key-secret button {
+  justify-self: start;
+}
 .lab-form,
 form {
   display: grid;
@@ -1082,7 +1094,9 @@ form {
     grid-column: 1/-1;
     grid-row: 3;
     padding: 0;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-template-columns: none;
     gap: 2px;
   }
   .sidebar nav button {
@@ -1129,6 +1143,10 @@ form {
   }
   .inline-form {
     flex-wrap: wrap;
+  }
+  .key-form {
+    display: grid;
+    align-items: stretch;
   }
   .endpoint {
     flex-wrap: wrap;

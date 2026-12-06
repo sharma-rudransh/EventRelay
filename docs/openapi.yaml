@@ -393,6 +393,35 @@ paths:
   /v1/organizations/{org}/keys:
     parameters:
       - $ref: "#/components/parameters/org"
+    get:
+      summary: List active and revoked API key metadata as the owner
+      security:
+        - Session: []
+      responses:
+        "200":
+          description: Newest first, or an empty list. Never includes tokens or their hashes.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [id, name, scope, createdAt, revokedAt]
+                  properties:
+                    id: { type: string, format: uuid }
+                    name: { type: string }
+                    scope:
+                      { type: string, enum: ["events:read", "events:publish"] }
+                    createdAt: { type: string, format: date-time }
+                    revokedAt:
+                      { type: string, format: date-time, nullable: true }
+        "401":
+          $ref: "#/components/responses/Status401"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "500":
+          $ref: "#/components/responses/InternalError"
     post:
       summary: Issue a scoped API key as the owner
       security:

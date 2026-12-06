@@ -218,6 +218,67 @@ it("restricts organization visibility and membership administration", async () =
     .expect(404);
 });
 
+it("lists owner key metadata before issuance, after issuance and after revocation", async () => {
+  const org = await newOrg(owner);
+  const path = `/v1/organizations/${org}/keys`;
+  await client(owner).get(path).expect(200, []);
+  const created = await client(owner)
+    .post(path)
+    .set(header)
+    .send({ name: "Order reader", scope: "events:read" })
+    .expect(201);
+  const list = await client(owner)
+    .get(path)
+    .expect("Cache-Control", "no-store")
+    .expect(200);
+  expect(list.body).toEqual([
+    {
+      id: created.body.id,
+      name: "Order reader",
+      scope: "events:read",
+      createdAt: expect.any(String),
+      revokedAt: null,
+    },
+  ]);
+  await client(owner)
+    .delete(`${path}/${created.body.id}`)
+    .set(header)
+    .expect(204);
+  const revoked = await client(owner).get(path).expect(200);
+  expect(revoked.body).toEqual([
+    { ...list.body[0], revokedAt: expect.any(String) },
+  ]);
+});
+
+it("keeps key administration private to the target organization's owner", async () => {
+  const org = await newOrg(owner);
+  const other = await newOrg(outsider);
+  const path = `/v1/organizations/${org}/keys`;
+  await client(owner)
+    .post(`/v1/organizations/${org}/members`)
+    .set(header)
+    .send({ userId: member })
+    .expect(201);
+  const key = { name: "Private reader", scope: "events:read" };
+  const created = await client(owner)
+    .post(path)
+    .set(header)
+    .send(key)
+    .expect(201);
+  await client(null).get(path).expect(401);
+  for (const actor of [member, outsider]) {
+    await client(actor).get(path).expect(404);
+    await client(actor).post(path).set(header).send(key).expect(404);
+    await client(actor)
+      .delete(`${path}/${created.body.id}`)
+      .set(header)
+      .expect(404);
+  }
+  await client(outsider).get(`/v1/organizations/${other}/keys`).expect(200, []);
+  const list = await client(owner).get(path).expect(200);
+  expect(list.body).toMatchObject([{ id: created.body.id, revokedAt: null }]);
+});
+
 it("enforces key scope, organization isolation and immediate revocation", async () => {
   const org = await newOrg(owner);
   const other = await newOrg(outsider);

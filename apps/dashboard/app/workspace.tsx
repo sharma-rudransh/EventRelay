@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { labResult } from "./lab-result";
+import { ApiKeys } from "./api-keys";
 import {
   Activity,
   ArrowDownLeft,
@@ -10,6 +11,7 @@ import {
   ChevronRight,
   CircleGauge,
   FlaskConical,
+  KeyRound,
   List,
   LogOut,
   Network,
@@ -46,6 +48,7 @@ const sections = [
   ["Events", List],
   ["Endpoints", Webhook],
   ["Failure Lab", FlaskConical],
+  ["API keys", KeyRound],
 ] as const;
 type Section = (typeof sections)[number][0];
 function Badge({ state }: { state: string }) {
@@ -456,27 +459,29 @@ export function Workspace({
           )}
         </div>
         <nav id="workspace-nav" aria-label="Workspace">
-          {sections.map(([name, Icon]) => (
-            <button
-              key={name}
-              aria-label={name}
-              data-hint={compact ? name : undefined}
-              aria-current={view === name ? "page" : undefined}
-              onClick={() => go(name)}
-            >
-              <span className="nav-icon">
-                <Icon size={17} />
-              </span>
-              <span className="sidebar-text">{name}</span>
-              {view === name &&
-                data &&
-                (name === "Events" || name === "Endpoints") && (
-                  <span className="nav-count sidebar-text" aria-hidden="true">
-                    {name === "Events" ? events.length : eps.length}
-                  </span>
-                )}
-            </button>
-          ))}
+          {sections
+            .filter(([name]) => name !== "API keys" || owner)
+            .map(([name, Icon]) => (
+              <button
+                key={name}
+                aria-label={name}
+                data-hint={compact ? name : undefined}
+                aria-current={view === name ? "page" : undefined}
+                onClick={() => go(name)}
+              >
+                <span className="nav-icon">
+                  <Icon size={17} />
+                </span>
+                <span className="sidebar-text">{name}</span>
+                {view === name &&
+                  data &&
+                  (name === "Events" || name === "Endpoints") && (
+                    <span className="nav-count sidebar-text" aria-hidden="true">
+                      {name === "Events" ? events.length : eps.length}
+                    </span>
+                  )}
+              </button>
+            ))}
         </nav>
         <button
           className="logout"
@@ -732,6 +737,9 @@ export function Workspace({
               {activity()}
               {(events.length > 0 || detail) && inspector()}
             </div>
+          )}
+          {view === "API keys" && owner && (
+            <ApiKeys root={root} offline={offline} />
           )}
           {view === "Endpoints" && (
             <section className="panel">
