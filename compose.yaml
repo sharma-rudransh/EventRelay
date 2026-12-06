@@ -83,6 +83,7 @@ services:
     <<: *app
     init: true
     restart: unless-stopped
+    stop_grace_period: 45s
     command: ["node", "apps/worker/src/server.ts"]
     environment:
       <<: *db-env

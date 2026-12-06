@@ -3,7 +3,7 @@ import { admissionTransaction, fitsQueue, lockTenant } from "./admission.ts";
 
 const maxBackoffMs = 300_000;
 const maxReceiverWaitMs = 900_000;
-const deliveryLeaseMs = 30_000;
+export const deliveryLeaseMs = 30_000;
 
 // Allow a delta in seconds or a standard HTTP date. Never pass an unbounded
 // number or an unvalidated timestamp to SQL. DB time interprets absolute dates.

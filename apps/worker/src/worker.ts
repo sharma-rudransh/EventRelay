@@ -16,7 +16,9 @@ export async function deliverOne(
   receiver = mockEndpoint,
   key = signingKey(),
   onUnauthorized?: () => void,
+  drainDeadline = () => Infinity,
 ) {
+  if (Number.isFinite(drainDeadline())) return false;
   const claim = await claimDelivery(db);
   if (claim === null) return true;
   if (!claim) return false;
@@ -65,9 +67,11 @@ export async function deliverOne(
       if (code !== "55P03" && code !== "57014") throw error;
       // A transport failure also needs a durable outcome and retry schedule.
       // Only the canceled database write repeats, never the webhook.
-      if (performance.now() + 100 >= retryDeadline) throw error;
+      if (performance.now() + 100 >= Math.min(retryDeadline, drainDeadline()))
+        throw error;
       await delay(100);
-      if (performance.now() >= retryDeadline) throw error;
+      if (performance.now() >= Math.min(retryDeadline, drainDeadline()))
+        throw error;
     }
   }
 }
@@ -80,6 +84,7 @@ export function verifiedWorker(
   db: Pool,
   receiver = mockEndpoint,
   key = signingKey(),
+  drainDeadline = () => Infinity,
 ) {
   let ready = false;
   return async () => {
@@ -103,8 +108,14 @@ export function verifiedWorker(
       }
       if (!ready) throw new SigningNotReady();
     }
-    return deliverOne(db, receiver, key, () => {
-      ready = false;
-    });
+    return deliverOne(
+      db,
+      receiver,
+      key,
+      () => {
+        ready = false;
+      },
+      drainDeadline,
+    );
   };
 }
