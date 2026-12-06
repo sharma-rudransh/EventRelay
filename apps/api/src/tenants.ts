@@ -22,6 +22,7 @@ import {
   createOrganization,
   issueKey,
   type KeyScope,
+  listKeyMetadata,
   listOrganizations,
   lookupKey,
   revokeKey,
@@ -330,6 +331,22 @@ export function tenantRoutes(
           ? { id: result.id }
           : { error: result.error ?? "idempotency_conflict" },
       );
+  });
+  router.get("/organizations/:org/keys", async (req, res) => {
+    const keys = await listKeyMetadata(db, req.params.org, res.locals.userId);
+    if (keys === null) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json(
+      keys.map(({ id, name, scope, createdAt, revokedAt }) => ({
+        id,
+        name,
+        scope,
+        createdAt,
+        revokedAt,
+      })),
+    );
   });
   router.post("/organizations/:org/keys", async (req, res) => {
     const name = label(req.body?.name);

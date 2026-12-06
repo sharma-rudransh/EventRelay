@@ -48,6 +48,31 @@ function digest(token: string) {
   return createHash("sha256").update(token).digest();
 }
 
+export interface KeyMetadata {
+  id: string;
+  name: string;
+  scope: KeyScope;
+  createdAt: Date;
+  revokedAt: Date | null;
+}
+
+export async function listKeyMetadata(
+  db: Pool,
+  org: string,
+  owner: string,
+): Promise<KeyMetadata[] | null> {
+  // A matching owner with no keys still produces a row through the LEFT JOIN.
+  type EmptyKey = { [K in keyof KeyMetadata]: null };
+  const { rows } = await db.query<KeyMetadata | EmptyKey>(
+    `SELECT k.id, k.name, k.scope, k.created_at AS "createdAt", k.revoked_at AS "revokedAt"
+     FROM memberships m LEFT JOIN api_keys k ON k.organization_id = m.organization_id
+     WHERE m.organization_id = $1 AND m.user_id = $2 AND m.role = 'owner'
+     ORDER BY k.created_at DESC, k.id DESC`,
+    [org, owner],
+  );
+  return rows.length ? rows.filter((row) => row.id !== null) : null;
+}
+
 export async function issueKey(
   db: Pool,
   org: string,
