@@ -47,9 +47,9 @@ export async function dashboard(
       COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY created_at DESC,id DESC) FROM activity a),'[]') AS events,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',event_type,'enabled',enabled) ORDER BY created_at,id)
         FROM endpoints WHERE organization_id=member.org AND event_type IS NOT NULL),'[]') AS endpoints,
-      (SELECT jsonb_build_object('id',i.id,'type',i.type,'data',i.data,'deliveries',COALESCE((
+      (SELECT jsonb_build_object('id',i.id,'type',i.type,'data',i.data,'lab_scenario',i.lab_scenario,'deliveries',COALESCE((
         SELECT jsonb_agg(jsonb_build_object('id',d.id,'state',d.state,'endpoint',d.endpoint_id,'count',d.attempt_count,
-          'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
+          'replayed',d.cycle_start > 0,'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
             (SELECT number,outcome,http_status,started_at FROM delivery_attempts WHERE delivery_id=d.id ORDER BY number DESC LIMIT 6) a),'[]'))
           ORDER BY d.id) FROM deliveries d WHERE d.event_id=i.id),'[]')) FROM inspected i) AS detail
     FROM member`,

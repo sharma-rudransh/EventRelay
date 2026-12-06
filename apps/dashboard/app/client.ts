@@ -13,6 +13,7 @@ export type Delivery = {
   endpoint: string;
   state: string;
   count: number;
+  replayed: boolean;
   attempts: {
     number: number;
     outcome: string | null;
@@ -20,6 +21,7 @@ export type Delivery = {
     started_at: string;
   }[];
 };
+export type LabScenario = "retry_once" | "reject";
 export type Snapshot = {
   events: EventRow[];
   endpoints: { id: string; type: string; enabled: boolean }[];
@@ -27,6 +29,7 @@ export type Snapshot = {
     id: string;
     type: string;
     data: unknown;
+    lab_scenario: LabScenario | null;
     deliveries: Delivery[];
   } | null;
 };

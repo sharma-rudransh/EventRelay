@@ -974,6 +974,7 @@ components:
         - endpoint
         - state
         - count
+        - replayed
         - attempts
       properties:
         id:
@@ -986,6 +987,9 @@ components:
           $ref: "#/components/schemas/DeliveryState"
         count:
           type: integer
+        replayed:
+          type: boolean
+          description: An owner has replayed this delivery at least once.
         attempts:
           type: array
           items:
@@ -1040,6 +1044,7 @@ components:
             - id
             - type
             - data
+            - lab_scenario
             - deliveries
           properties:
             id:
@@ -1050,6 +1055,11 @@ components:
             data:
               type: object
               additionalProperties: true
+            lab_scenario:
+              type: string
+              nullable: true
+              enum: [retry_once, reject, null]
+              description: Scenario accepted by the Failure Lab, or null for an ordinary publish.
             deliveries:
               type: array
               items:
