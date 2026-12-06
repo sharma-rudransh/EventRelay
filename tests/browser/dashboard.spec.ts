@@ -42,7 +42,11 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   page,
 }) => {
   const request = page.context().request;
-  await account(request);
+  const credentials = {
+    email: randomUUID() + "@example.test",
+    password: password(),
+  };
+  await account(request, credentials);
   const { id: org } = await (
     await request.post("/v1/organizations", {
       headers,
@@ -128,6 +132,16 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
     { times: 1 },
   );
   await page.getByRole("button", { name: "Publish event" }).click();
+  await expect(
+    page.getByRole("button", { name: "Retry submission" }),
+  ).toBeVisible();
+  // Lose the session after the DB commit, so workspace polling returns us to sign-in.
+  await page.context().clearCookies();
+  await page.getByLabel("Email", { exact: true }).fill(credentials.email);
+  await page.getByLabel("Password", { exact: true }).fill(credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByText("Send event", { exact: true }).click();
   await page.getByRole("button", { name: "Retry submission" }).click();
   await page
     .getByRole("button", { name: "Inspect event", exact: true })

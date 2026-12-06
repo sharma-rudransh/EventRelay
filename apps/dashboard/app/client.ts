@@ -42,13 +42,13 @@ export class ApiError extends Error {
     this.code = code;
   }
 }
-export async function api<T>(
+async function request(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
   idempotencyKey?: string,
-): Promise<T> {
+): Promise<Response> {
   const response = await fetch(path, {
     method,
     cache: "no-store",
@@ -72,7 +72,24 @@ export async function api<T>(
       result.code,
     );
   }
+  return response;
+}
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+  idempotencyKey?: string,
+): Promise<T> {
+  const response = await request(path, method, body, signal, idempotencyKey);
   return response.status === 204 ? (undefined as T) : response.json();
+}
+export async function memberships() {
+  const response = await request("/v1/organizations");
+  return {
+    userId: response.headers.get("X-EventRelay-User-ID"),
+    list: (await response.json()) as Org[],
+  };
 }
 export function message(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";

@@ -53,7 +53,7 @@ For a [local demo and reproducible release benchmark](docs/release.md), use the 
 
 As an organization owner, open **Events → Send event**, enter an event type and a JSON object, and select **Publish event**. No API key is needed. To see a delivery, first add an enabled subscription for that type under **Endpoints**. **Inspect event** opens the saved event and its delivery attempts.
 
-If the response is lost, use **Retry submission** in the same workspace: it resends the same content with the original idempotency key. The form keeps that submission in memory, so check **Events** before starting over after a reload. After acceptance, **Send another** starts a distinct event even if the content is identical.
+If the response is lost, use **Retry submission**: it resends the same content with the original idempotency key. If your session expires, sign back into the same account in the same tab and reopen **Events → Send event** in that organization. A refused retry does not mean the original event was rejected. Recovery stays in memory; after a page reload or explicit sign-out, check **Events** before starting over. After acceptance, **Send another** starts a distinct event even if the content is identical.
 
 Open `http://127.0.0.1:3000/` after starting the Compose app profile. The API serves the built Next.js dashboard on the same origin as the session cookie. For native development, run `npm run build:dashboard` after frontend changes and start the API, receiver and worker as above.
 

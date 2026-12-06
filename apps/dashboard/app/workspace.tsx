@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { labResult } from "./lab-result";
 import { ApiKeys } from "./api-keys";
-import { SendEvent } from "./send-event";
+import { SendEvent, type SubmissionRecovery } from "./send-event";
 import {
   Activity,
   ArrowDownLeft,
@@ -75,6 +75,7 @@ function summary(e: EventRow) {
         : "no_deliveries";
 }
 export function Workspace({
+  recovery,
   compact,
   toggleCompact,
   org,
@@ -83,6 +84,7 @@ export function Workspace({
   signout,
   resetSession,
 }: {
+  recovery?: SubmissionRecovery;
   compact: boolean;
   toggleCompact: () => void;
   org: Org;
@@ -735,7 +737,11 @@ export function Workspace({
           )}
           {owner && (
             <div hidden={view !== "Events"}>
-              <SendEvent root={root} inspect={inspectEvent} />
+              <SendEvent
+                root={root}
+                inspect={inspectEvent}
+                recovery={recovery}
+              />
             </div>
           )}
           {view === "Events" && (

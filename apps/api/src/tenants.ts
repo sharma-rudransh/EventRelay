@@ -187,7 +187,8 @@ export function tenantRoutes(
   );
   router.use("/organizations", json({ limit: "8kb" }));
   router.get("/organizations", async (_req, res) => {
-    res.json(await listOrganizations(db, res.locals.userId));
+    const organizations = await listOrganizations(db, res.locals.userId);
+    res.set("X-EventRelay-User-ID", res.locals.userId).json(organizations);
   });
   router.post("/organizations", async (req, res) => {
     const name = label(req.body?.name);

@@ -304,6 +304,10 @@ paths:
           $ref: "#/components/responses/InternalError"
         "200":
           description: Memberships
+          headers:
+            X-EventRelay-User-ID:
+              description: Signed-in account that owns this membership list.
+              schema: { type: string }
           content:
             application/json:
               schema:
