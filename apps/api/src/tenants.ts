@@ -79,50 +79,55 @@ export function tenantRoutes(
     };
   }
 
-  router.post(
-    "/events",
-    requireKey("events:publish"),
-    json({ limit: "64kb", inflate: false }),
-    async (req, res) => {
-      if (!req.is("application/json")) {
-        res.status(415).json({ error: "expected_json" });
-        return;
-      }
-      const key = req.get("Idempotency-Key");
-      const type = label(req.body?.type);
-      const data = req.body?.data;
-      if (
-        !key ||
-        !/^[A-Za-z0-9._:-]{1,128}$/.test(key) ||
-        !type ||
-        !data ||
-        typeof data !== "object" ||
-        Array.isArray(data) ||
-        !validEventValue(data)
-      ) {
-        res.status(400).json({ error: "invalid_event_request" });
-        return;
-      }
-      const result = await publishEvent(
-        db,
-        res.locals.organizationId,
-        key,
-        type,
-        data,
+  const eventJson = json({ limit: "64kb", inflate: false });
+  async function publish(
+    req: Request,
+    res: Response,
+    org: string,
+    owner?: string,
+  ) {
+    if (!req.is("application/json")) {
+      res.status(415).json({ error: "expected_json" });
+      return;
+    }
+    const key = req.get("Idempotency-Key");
+    const type = label(req.body?.type);
+    const data = req.body?.data;
+    if (
+      !key ||
+      !/^[A-Za-z0-9._:-]{1,128}$/.test(key) ||
+      !type ||
+      !data ||
+      typeof data !== "object" ||
+      Array.isArray(data) ||
+      !validEventValue(data)
+    ) {
+      res.status(400).json({ error: "invalid_event_request" });
+      return;
+    }
+    const result = await publishEvent(
+      db,
+      org,
+      key,
+      type,
+      data,
+      owner === undefined ? undefined : { owner },
+    );
+    if (result.status === 429)
+      res.set(
+        "Retry-After",
+        result.error === "publish_rate_limited" ? "60" : "1",
       );
-      if (result.status === 429)
-        res.set(
-          "Retry-After",
-          result.error === "publish_rate_limited" ? "60" : "1",
-        );
-      res
-        .status(result.status)
-        .json(
-          result.id
-            ? { id: result.id }
-            : { error: result.error ?? "idempotency_conflict" },
-        );
-    },
+    res
+      .status(result.status)
+      .json(
+        result.id
+          ? { id: result.id }
+          : { error: result.error ?? "idempotency_conflict" },
+      );
+  }
+  router.post("/events", requireKey("events:publish"), eventJson, (req, res) =>
+    publish(req, res, res.locals.organizationId),
   );
 
   router.get(
@@ -170,7 +175,6 @@ export function tenantRoutes(
     res.locals.userId = user;
     next();
   });
-  router.use("/organizations", json({ limit: "8kb" }));
   router.param("org", (_req, res, next, value) => {
     if (!uuid.test(value)) {
       res.status(404).json({ error: "not_found" });
@@ -178,6 +182,10 @@ export function tenantRoutes(
     }
     next();
   });
+  router.post("/organizations/:org/events", eventJson, (req, res) =>
+    publish(req, res, req.params.org, res.locals.userId),
+  );
+  router.use("/organizations", json({ limit: "8kb" }));
   router.get("/organizations", async (_req, res) => {
     res.json(await listOrganizations(db, res.locals.userId));
   });
@@ -317,7 +325,7 @@ export function tenantRoutes(
       "lab/" + requestId,
       "lab." + scenario,
       { endpoint, scenario },
-      { owner: res.locals.userId, endpoint, scenario },
+      { owner: res.locals.userId, lab: { endpoint, scenario } },
     );
     if (result.status === 429)
       res.set(

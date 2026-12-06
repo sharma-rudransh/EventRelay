@@ -316,6 +316,66 @@ it("enforces key scope, organization isolation and immediate revocation", async 
   await client(null).get(`/v1/events/${event}`).set(auth).expect(401);
 });
 
+it("publishes from an owner session with normal fan-out, duplicate handling and shared rate limits", async () => {
+  const org = await newOrg(owner);
+  const root = `/v1/organizations/${org}`;
+  const key = randomUUID();
+  const payload = { type: "order.created", data: { note: "x".repeat(9000) } };
+  const send = (user: string | null, id = key) =>
+    client(user).post(`${root}/events`).set(header).set("Idempotency-Key", id);
+  await client(owner)
+    .post(`${root}/members`)
+    .set(header)
+    .send({ userId: member })
+    .expect(201);
+  for (let i = 0; i < 2; i++)
+    await client(owner)
+      .post(`${root}/endpoints`)
+      .set(header)
+      .send({ type: payload.type })
+      .expect(201);
+  await send(null).send(payload).expect(401);
+  await client(owner).post(`${root}/events`).send(payload).expect(403);
+  const accepted = await send(owner).send(payload).expect(202);
+  await send(owner).send(payload).expect(200, accepted.body);
+  await send(owner)
+    .send({ ...payload, data: {} })
+    .expect(409);
+  for (const actor of [member, outsider]) {
+    await send(actor).send(payload).expect(404);
+    await send(actor)
+      .send({ ...payload, data: {} })
+      .expect(404);
+    await send(actor, randomUUID()).send(payload).expect(404);
+  }
+  const snapshot = await client(owner).get(`${root}/dashboard`).expect(200);
+  expect(snapshot.body.events).toMatchObject([
+    { id: accepted.body.id, total: 2 },
+  ]);
+  const token = await client(owner)
+    .post(`${root}/keys`)
+    .set(header)
+    .send({ name: "publisher", scope: "events:publish" })
+    .expect(201);
+  const bearer = (id: string) =>
+    client(null)
+      .post("/v1/events")
+      .set("Authorization", `Bearer ${token.body.token}`)
+      .set("Idempotency-Key", id);
+  await bearer(key).send(payload).expect(200, accepted.body);
+  await pool.query(
+    "INSERT INTO events(organization_id,type,data) SELECT $1,'fixture','{}' FROM generate_series(1,59)",
+    [org],
+  );
+  for (const req of [send(owner, randomUUID()), bearer(randomUUID())]) {
+    await req
+      .send(payload)
+      .expect("Retry-After", "60")
+      .expect(429, { error: "publish_rate_limited" });
+  }
+  await send(owner).send(payload).expect(200, accepted.body);
+});
+
 it("publishes through a scoped key and exposes delivery history only to the tenant's readers", async () => {
   const org = await newOrg(owner);
   const other = await newOrg(outsider);

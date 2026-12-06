@@ -77,6 +77,7 @@ button.link {
   padding-left: 0;
 }
 input,
+textarea,
 select {
   min-width: 0;
   color: var(--ink);
@@ -84,6 +85,36 @@ select {
   border: 1px solid #9ba2a6;
   border-radius: 6px;
   padding: 10px 12px;
+}
+.send-event {
+  margin-bottom: 16px;
+}
+.send-event summary {
+  padding: 14px 20px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.event-compose {
+  display: grid;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+  padding: 16px 20px;
+}
+.event-compose label {
+  max-width: 56ch;
+}
+.event-compose textarea {
+  resize: vertical;
+  font: inherit;
+  font-family: monospace;
+}
+.event-compose p {
+  overflow-wrap: anywhere;
+}
+.compose-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 label {
   display: grid;

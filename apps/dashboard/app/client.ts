@@ -47,6 +47,7 @@ export async function api<T>(
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
+  idempotencyKey?: string,
 ): Promise<T> {
   const response = await fetch(path, {
     method,
@@ -55,7 +56,11 @@ export async function api<T>(
     headers:
       method === "GET"
         ? {}
-        : { "Content-Type": "application/json", "X-EventRelay-Request": "1" },
+        : {
+            "Content-Type": "application/json",
+            "X-EventRelay-Request": "1",
+            ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+          },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {

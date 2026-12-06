@@ -39,8 +39,9 @@ async function account(
 }
 
 test("ordinary publishes cannot select lab behavior, and pausing a subscription preserves earlier deliveries", async ({
-  request,
+  page,
 }) => {
+  const request = page.context().request;
   await account(request);
   const { id: org } = await (
     await request.post("/v1/organizations", {
@@ -101,6 +102,40 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   expect(await deliveries(first)).toMatchObject([
     { state: "delivered", count: 1 },
   ]);
+
+  // A dashboard send after resuming must go through the real worker too.
+  expect(
+    (
+      await request.patch(`${path}/endpoints/${endpoint}`, {
+        headers,
+        data: { enabled: true },
+      })
+    ).status(),
+  ).toBe(204);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByText("Send event", { exact: true }).click();
+  await page.getByLabel("Event type", { exact: true }).fill("lab.reject");
+  let committedId = "";
+  await page.route(
+    `**${path}/events`,
+    async (route) => {
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(202);
+      committedId = (await committed.json()).id;
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Publish event" }).click();
+  await page.getByRole("button", { name: "Retry submission" }).click();
+  await page
+    .getByRole("button", { name: "Inspect event", exact: true })
+    .click();
+  await expect(page.locator(".inspect-title code")).toHaveText(committedId);
+  await expect(page.getByText("HTTP 200", { exact: true })).toBeVisible();
+  const { events } = await (await request.get(`${path}/dashboard`)).json();
+  expect(events).toHaveLength(3);
 });
 test("signed receiver fails, retries successfully, then the console catches up after a disconnect", async ({
   page,
@@ -150,7 +185,9 @@ test("signed receiver fails, retries successfully, then the console catches up a
   await page
     .getByRole("button", { name: "Manage endpoints", exact: true })
     .click();
-  await page.getByLabel("Event type").fill("order.created");
+  await page
+    .getByRole("textbox", { name: "Event type", exact: true })
+    .fill("order.created");
   await page.getByRole("button", { name: "Add endpoint" }).click();
   await page.getByRole("button", { name: "Pause order.created" }).click();
   await page.getByRole("button", { name: "Resume order.created" }).click();

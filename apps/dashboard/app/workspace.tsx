@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { labResult } from "./lab-result";
 import { ApiKeys } from "./api-keys";
+import { SendEvent } from "./send-event";
 import {
   Activity,
   ArrowDownLeft,
@@ -731,6 +732,11 @@ export function Workspace({
                 </section>
               </div>
             </>
+          )}
+          {owner && (
+            <div hidden={view !== "Events"}>
+              <SendEvent root={root} inspect={inspectEvent} />
+            </div>
           )}
           {view === "Events" && (
             <div className="columns">

@@ -51,6 +51,10 @@ For a [local demo and reproducible release benchmark](docs/release.md), use the 
 
 ### Delivery console and Failure Lab
 
+As an organization owner, open **Events → Send event**, enter an event type and a JSON object, and select **Publish event**. No API key is needed. To see a delivery, first add an enabled subscription for that type under **Endpoints**. **Inspect event** opens the saved event and its delivery attempts.
+
+If the response is lost, use **Retry submission** in the same workspace: it resends the same content with the original idempotency key. The form keeps that submission in memory, so check **Events** before starting over after a reload. After acceptance, **Send another** starts a distinct event even if the content is identical.
+
 Open `http://127.0.0.1:3000/` after starting the Compose app profile. The API serves the built Next.js dashboard on the same origin as the session cookie. For native development, run `npm run build:dashboard` after frontend changes and start the API, receiver and worker as above.
 
 The dashboard’s Content Security Policy allows same-origin scripts and the inline startup scripts identified by that page’s build hashes. Rebuild the dashboard and restart the API together: the API loads the hashes at startup. The API also sends headers that prevent framing and MIME sniffing and tell browsers not to send a referrer.
