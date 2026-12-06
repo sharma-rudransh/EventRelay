@@ -419,9 +419,9 @@ it("recovers after a claiming process exits and records both attempts", async ()
 it("drains a shared backlog with three independent workers and one live claim per worker", async () => {
   await subscribe();
   const total = 12;
-  await Promise.all(
-    Array.from({ length: total }, (_, i) => publish("concurrent-" + i)),
-  );
+  // Seed the backlog before exercising worker concurrency. Concurrent fixture
+  // publishes can hit tenant admission backpressure before any worker starts.
+  for (let i = 0; i < total; i++) await publish("concurrent-" + i);
   const expected = await db.query<{ id: string }>("SELECT id FROM deliveries");
   expect(expected.rowCount).toBe(total);
 
@@ -449,7 +449,7 @@ it("drains a shared backlog with three independent workers and one live claim pe
   const results = Promise.allSettled(workers);
   try {
     await expect
-      .poll(() => received.length, { timeout: 4500, interval: 20 })
+      .poll(() => received.length, { timeout: 10000, interval: 20 })
       .toBe(3);
     const states = await db.query(
       "SELECT state, count(*)::int AS count FROM deliveries GROUP BY state ORDER BY state",

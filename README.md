@@ -117,7 +117,9 @@ PostgreSQL enforces these limits on each service connection:
 | API     |               3 s |               750 ms |                         5 s |
 | Worker  |               5 s |                1.5 s |                        10 s |
 
-These are separate from the five-second pool checkout limit and are not deadlines for a whole request. Migrations and maintenance commands inherit their database settings. If a publish times out during fan-out, its event insert rolls back; retry with the same idempotency key and body. If recording a receiver response times out, the delivery can be sent again after its lease expires, even if the receiver already processed it.
+These are separate from the five-second pool checkout limit and are not deadlines for a whole request. Migrations and maintenance commands inherit their database settings. If a publish times out during fan-out, its event insert rolls back; retry with the same idempotency key and body.
+
+If a receiver returns `2xx` but a database lock or statement timeout prevents recording it, the worker retries the database write for the same attempt while its lease is live. It does not resend the webhook during that retry. If the lease expires before success is recorded, the delivery can be sent again or, if its retry window has closed, marked as a dead letter.
 
 The Compose app starts an independent `queue-monitor`. Every five seconds it checks the oldest due delivery. At 30 seconds overdue it writes `ALERT queue overdue`; it writes `CLEARED queue overdue` once the oldest due age falls below the threshold. If PostgreSQL cannot be queried it reports `ALERT queue monitoring unavailable` instead. A failed query never clears an overdue alert. See `docker compose logs -f queue-monitor` for transitions or `docker compose ps` for current health. These are local alerts, with no external notification service.
 

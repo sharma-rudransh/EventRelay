@@ -1,7 +1,9 @@
 import type { Pool } from "pg";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   claimDelivery,
+  deliveryLeaseMs,
   finishDelivery,
 } from "../../../packages/database/src/deliveries.ts";
 import { mockEndpoint } from "../../../packages/database/src/ingestion.ts";
@@ -16,6 +18,9 @@ export async function deliverOne(
   key = signingKey(),
   onUnauthorized?: () => void,
 ) {
+  // Start before checkout so a slow claim cannot extend our retry budget.
+  // The database's live lease and attempt number still decide every write.
+  const retryDeadline = performance.now() + deliveryLeaseMs;
   const claim = await claimDelivery(db);
   if (claim === null) return true;
   if (!claim) return false;
@@ -51,8 +56,27 @@ export async function deliverOne(
       // Transport errors carry no HTTP status. Never persist the raw message or body.
     }
   }
-  await finishDelivery(db, claim, status, blockedDestination, retryAfter);
-  return true;
+  for (;;) {
+    try {
+      await finishDelivery(db, claim, status, blockedDestination, retryAfter);
+      // A false result means this attempt no longer owns the delivery.
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (
+        status === null ||
+        status < 200 ||
+        status >= 300 ||
+        (code !== "55P03" && code !== "57014")
+      )
+        throw error;
+      // Retry only a confirmed success whose completion statement was canceled.
+      // Never repeat the HTTP request or extend the original lease.
+      if (performance.now() + 100 >= retryDeadline) throw error;
+      await delay(100);
+      if (performance.now() >= retryDeadline) throw error;
+    }
+  }
 }
 
 export class SigningNotReady extends Error {}

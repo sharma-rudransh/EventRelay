@@ -1,4 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { admissionTransaction } from "../src/admission.ts";
@@ -6,6 +9,7 @@ import { claimDelivery, finishDelivery } from "../src/deliveries.ts";
 import { publishEvent, mockEndpoint } from "../src/ingestion.ts";
 import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
+import { deliverOne } from "../../../apps/worker/src/worker.ts";
 
 const schema = "timeouts_" + randomUUID().replaceAll("-", "");
 const org = randomUUID();
@@ -136,6 +140,83 @@ it("keeps a timed-out worker completion and its attempt atomic, then recovers th
     ).rows,
   ).toEqual([{ outcome: "abandoned" }, { outcome: "delivered" }]);
 });
+
+it.each(["live", "expired"] as const)(
+  "records a receiver acknowledgment only under its original lease: %s",
+  async (lease) => {
+    const event = await publishEvent(api, org, randomUUID(), "test", {});
+    let sends = 0;
+    const receiver = createServer((_req, res) => {
+      if (++sends > 1) res.writeHead(204).end();
+    }).listen(0, "127.0.0.1");
+    await once(receiver, "listening");
+    const url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/webhooks`;
+    const holder = await admin.connect();
+    // pg-pool reports the actual failed statement; release the lock only once
+    // we know the worker hit its configured timeout, not after a guessed sleep.
+    let timedOut = false;
+    const observe = (err: Error | undefined) => {
+      if ((err as NodeJS.ErrnoException)?.code === "55P03") timedOut = true;
+    };
+    worker.on("release", observe);
+    const received = once(receiver, "request", {
+      signal: AbortSignal.timeout(5000),
+    });
+    const finishing = deliverOne(worker, url, randomBytes(32)).catch(
+      (err: unknown) => err,
+    );
+    try {
+      const [, res] = (await received) as [unknown, ServerResponse];
+      await holder.query("BEGIN");
+      // The retry window closes during this send; a later reclaim cannot resend.
+      await holder.query(
+        `UPDATE deliveries SET retry_until=clock_timestamp() WHERE event_id=$1`,
+        [event.id],
+      );
+      res.writeHead(204).end();
+      await expect.poll(() => timedOut, { timeout: 5000 }).toBe(true);
+      if (lease === "expired") {
+        await holder.query(
+          `UPDATE deliveries SET available_at=clock_timestamp() WHERE event_id=$1`,
+          [event.id],
+        );
+      }
+      await holder.query("COMMIT");
+      expect(await finishing).toBe(true);
+      if (lease === "expired") expect(await claimDelivery(worker)).toBeNull();
+      const history = await admin.query(
+        `SELECT d.state, a.number, a.outcome, a.http_status FROM deliveries d
+         JOIN delivery_attempts a ON a.delivery_id=d.id WHERE d.event_id=$1`,
+        [event.id],
+      );
+      expect(history.rows).toEqual([
+        lease === "live"
+          ? {
+              state: "delivered",
+              number: 1,
+              outcome: "delivered",
+              http_status: 204,
+            }
+          : {
+              state: "dead_letter",
+              number: 1,
+              outcome: "abandoned",
+              http_status: null,
+            },
+      ]);
+      expect(sends).toBe(1);
+    } finally {
+      worker.off("release", observe);
+      await holder.query("ROLLBACK");
+      holder.release();
+      receiver.closeAllConnections();
+      await new Promise<void>((resolve) => receiver.close(() => resolve()));
+      await finishing;
+      await admin.query("DELETE FROM events WHERE id=$1", [event.id]);
+    }
+  },
+  10000,
+);
 
 it("cancels an executing statement and rolls back prior writes in its transaction", async () => {
   const id = randomUUID();

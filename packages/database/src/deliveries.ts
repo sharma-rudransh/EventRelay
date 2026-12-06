@@ -3,6 +3,7 @@ import { admissionTransaction, fitsQueue, lockTenant } from "./admission.ts";
 
 const maxBackoffMs = 300_000;
 const maxReceiverWaitMs = 900_000;
+export const deliveryLeaseMs = 30_000;
 
 // Allow a delta in seconds or a standard HTTP date. Never pass an unbounded
 // number or an unvalidated timestamp to SQL. DB time interprets absolute dates.
@@ -40,7 +41,7 @@ export async function claimDelivery(db: Pool) {
      ), claimed AS (
        UPDATE deliveries d
         SET state = CASE WHEN c.expired THEN 'dead_letter' ELSE 'processing' END,
-         available_at = clock_timestamp() + interval '30 seconds',
+          available_at = clock_timestamp() + $1 * interval '1 millisecond',
           -- Even if the whole cycle elapsed before its first claim, record
           -- that abandoned claim so an owner can replay this distinct cycle.
           attempt_count = CASE WHEN c.expired AND c.previous_number > d.cycle_start
@@ -56,7 +57,8 @@ export async function claimDelivery(db: Pool) {
           CASE WHEN state='dead_letter' THEN 'abandoned' END
         FROM claimed WHERE attempt_count > previous_number
       ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt, ep.url, e.type, e.data, e.lab_scenario
-        FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id`,
+         FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id`,
+    [deliveryLeaseMs],
   );
   const row = result.rows.at(0);
   // null means we retired expired work; undefined means no work was due.
