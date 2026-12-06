@@ -29,6 +29,7 @@ jobs:
       - run: npm run check:openapi
       - run: npm run typecheck
       - run: npm test
+      - run: node --test examples/receiver.test.mjs
       - name: Verify PostgreSQL persistence and end-to-end delivery
         env:
           PGHOST: 127.0.0.1

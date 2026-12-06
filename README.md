@@ -2,6 +2,8 @@
 
 EventRelay is a webhook delivery platform in development. Its API accepts tenant-scoped events into PostgreSQL. A worker delivers matching events to the controlled mock receiver and records each attempt.
 
+**Try one delivery:** With Node 24.20+ (24.x) and Docker Compose running, run `npm run demo` (`npm.cmd run demo` in Windows PowerShell). From a fresh checkout, this starts an isolated stack, publishes an `order.created` event, prints the receiver's recorded HTTP 200 and removes the demo data. No `.env` or host `npm ci` is needed. See the [developer quickstart](docs/quickstart.md) for the curl and Node publishers and a runnable receiver.
+
 ## Run locally
 
 Use Node.js 24.20 or later in the 24.x line and its bundled npm. From the repository root, install the locked dependencies:
@@ -120,7 +122,7 @@ Each organization can register 16 subscriptions, accept 60 new events in a rolli
 
 Registration at capacity returns `409 subscription_limit`. A rate-limited publish returns `429 publish_rate_limited` with `Retry-After: 60`. A publish or owner replay that would exceed queue capacity returns `429 delivery_queue_full` with `Retry-After: 1`; retry with the same publish key after capacity frees up. These are admission limits, not dedicated worker slots or a latency guarantee.
 
-A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API process, at most one new publish per organization enters its transaction at a time. Up to 16 more wait for at most a second without holding database connections. Subscription and replay operations use a separate lane per organization and actor. A competing database tenant lock returns backpressure immediately, including across API processes. Retry a publish with its original idempotency key; settled publishes do not require an admission lock.
+A busy admission returns `429 admission_busy` and `Retry-After: 1`. API-key publishes queue per organization in each API process; up to 16 more wait for at most a second without holding database connections. Dashboard sends, subscription changes and replay use organization-and-actor lanes. A competing database tenant lock returns backpressure immediately, including across API processes. Retry a publish with its original idempotency key. An API-key retry can return an already accepted event without acquiring the admission lock. A dashboard retry still checks ownership under the lock and may receive `429` before it can confirm the original event.
 
 ### Check delivery health
 

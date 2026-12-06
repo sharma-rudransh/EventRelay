@@ -10,6 +10,7 @@
     "node": ">=24.20.0 <25"
   },
   "scripts": {
+    "demo": "node scripts/quickstart.mjs",
     "check:openapi": "node scripts/check-openapi.mjs",
     "check:release": "node scripts/check-release.mjs",
     "check:retry-outages": "node --env-file-if-exists=.env scripts/check-retry-outages.mjs",
