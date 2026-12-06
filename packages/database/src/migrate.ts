@@ -10,6 +10,11 @@ export async function migrate(pool: Pool): Promise<string[]> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Cap each lock acquisition, including the advisory lock, without limiting
+    // index build time or relaxing a shorter operator-configured wait.
+    await client.query(`SELECT set_config('lock_timeout',
+      LEAST(NULLIF(setting::int, 0), 3000)::text || 'ms', true)
+      FROM pg_settings WHERE name = 'lock_timeout'`);
     // Serialize concurrent startup and CLI runs before either reads the ledger.
     await client.query("SELECT pg_advisory_xact_lock(542301909)");
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
