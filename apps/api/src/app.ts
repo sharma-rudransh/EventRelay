@@ -8,6 +8,7 @@ import { apiErrorHandler, apiLogger } from "./api-errors.ts";
 import type { Logger } from "pino";
 import { readinessProbe } from "./readiness.ts";
 import { browserHeaders, dashboardHeaders } from "./browser-security.ts";
+import { revocableSignOut } from "./sign-out.ts";
 
 export function createApp(
   database: Pool,
@@ -35,6 +36,7 @@ export function createApp(
     baseURL,
     secret,
     emailAndPassword: { enabled: true, disableSignUp: !allowSignup },
+    plugins: [revocableSignOut(logger)],
     advanced: { ipAddress: { ipAddressHeaders: [peerHeader] } },
     rateLimit: {
       enabled: true,
@@ -54,14 +56,6 @@ export function createApp(
     // messages or their arguments (which may include database details).
     logger: {
       log(level, message) {
-        // Sign-out can return success despite a failed server-side deletion.
-        if (
-          level === "error" &&
-          message === "Failed to delete session from database"
-        ) {
-          logger.error({ event: "session_deletion_failed" });
-          return;
-        }
         if (
           level === "warn" &&
           (message ===
