@@ -62,9 +62,8 @@ export async function deliverOne(
       return true;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (status === null || (code !== "55P03" && code !== "57014"))
-        throw error;
-      // Persist the observed response, including a receiver's Retry-After.
+      if (code !== "55P03" && code !== "57014") throw error;
+      // A transport failure also needs a durable outcome and retry schedule.
       // Only the canceled database write repeats, never the webhook.
       if (performance.now() + 100 >= retryDeadline) throw error;
       await delay(100);

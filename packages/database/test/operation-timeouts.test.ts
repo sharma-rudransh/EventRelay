@@ -141,10 +141,50 @@ it("keeps a timed-out worker completion and its attempt atomic, then recovers th
   ).toEqual([{ outcome: "abandoned" }, { outcome: "delivered" }]);
 });
 
-it.each(["delayed checkout", "expired lease", "rate limited"] as const)(
-  "records a receiver response under contention: %s",
-  async (scenario) => {
+it.each([
+  {
+    scenario: "delayed checkout",
+    state: "delivered",
+    outcome: "delivered",
+    status: 204,
+    number: 1,
+  },
+  {
+    scenario: "expired lease",
+    state: "dead_letter",
+    outcome: "abandoned",
+    status: null,
+    number: 1,
+  },
+  {
+    scenario: "rate limited",
+    state: "retry_wait",
+    outcome: "failed",
+    status: 429,
+    number: 1,
+  },
+  {
+    scenario: "transport failure",
+    state: "retry_wait",
+    outcome: "failed",
+    status: null,
+    number: 7,
+  },
+])(
+  "records a delivery outcome under contention: $scenario",
+  async ({ scenario, state, outcome, status, number }) => {
     const event = await publishEvent(api, org, randomUUID(), "test", {});
+    // Build a later attempt using real claim/history transitions without
+    // waiting through the preceding backoffs.
+    for (let i = 1; i < number; i++) {
+      const claim = (await claimDelivery(worker))!;
+      expect(claim.event_id).toBe(event.id);
+      expect(await finishDelivery(worker, claim, null)).toBe(true);
+      await admin.query(
+        "UPDATE deliveries SET available_at=now() WHERE id=$1",
+        [claim.id],
+      );
+    }
     let sends = 0;
     const receiver = createServer((_req, res) => {
       if (++sends > 1) res.writeHead(204).end();
@@ -195,6 +235,12 @@ it.each(["delayed checkout", "expired lease", "rate limited"] as const)(
         );
         due = result.rows[0].due;
         res.writeHead(429, { "Retry-After": due.toUTCString() }).end();
+      } else if (scenario === "transport failure") {
+        await holder.query(
+          "SELECT id FROM deliveries WHERE event_id=$1 FOR UPDATE",
+          [event.id],
+        );
+        res.destroy();
       } else {
         // The retry window closes during this send; a later reclaim cannot resend.
         await holder.query(
@@ -216,31 +262,28 @@ it.each(["delayed checkout", "expired lease", "rate limited"] as const)(
         expect(await claimDelivery(worker)).toBeNull();
       const history = await admin.query(
         `SELECT d.state, a.number, a.outcome, a.http_status FROM deliveries d
-         JOIN delivery_attempts a ON a.delivery_id=d.id WHERE d.event_id=$1`,
+         JOIN delivery_attempts a ON a.delivery_id=d.id WHERE d.event_id=$1 ORDER BY a.number`,
         [event.id],
       );
-      expect(history.rows).toEqual([
-        scenario === "rate limited"
-          ? {
-              state: "retry_wait",
-              number: 1,
-              outcome: "failed",
-              http_status: 429,
-            }
-          : scenario === "delayed checkout"
-            ? {
-                state: "delivered",
-                number: 1,
-                outcome: "delivered",
-                http_status: 204,
-              }
-            : {
-                state: "dead_letter",
-                number: 1,
-                outcome: "abandoned",
-                http_status: null,
-              },
-      ]);
+      expect(history.rows).toHaveLength(number);
+      expect(history.rows.at(-1)).toEqual({
+        state,
+        number,
+        outcome,
+        http_status: status,
+      });
+      if (scenario === "transport failure") {
+        const schedule = await admin.query(
+          `SELECT extract(epoch FROM d.available_at-a.finished_at)::float8 AS seconds
+           FROM deliveries d JOIN delivery_attempts a ON a.delivery_id=d.id AND a.number=d.attempt_count
+           WHERE d.event_id=$1`,
+          [event.id],
+        );
+        // The due time and finished_at are sampled separately by PostgreSQL.
+        expect(schedule.rows[0].seconds).toBeGreaterThan(31.9);
+        expect(schedule.rows[0].seconds).toBeLessThanOrEqual(64);
+        expect(await claimDelivery(worker)).toBeUndefined();
+      }
       if (due) {
         expect(
           (
