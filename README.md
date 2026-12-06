@@ -37,7 +37,7 @@ The [OpenAPI contract](docs/openapi.yaml) describes the public API and the sessi
 
 **Troubleshoot an API 500:** Take the `X-Request-ID` response header and find the matching `requestId` in `docker compose logs api`. The `api_request_error` JSON record contains the HTTP method, the configured route pattern (not the requested URL), and a safe error code. For example, `db_missing_relation` means PostgreSQL could not find a required table. Unknown causes use `internal_error`. The response body stays `{"error":"internal_error"}`. This is error logging, not an access log: ordinary client errors, rate limits, and an unavailable readiness probe do not create these records.
 
-**Check a sign-out failure:** `session_deletion_failed` means the database could not delete a session. Sign-out can still return success and clear the browser cookie while the server-side session remains valid. Restore database write access and verify revocation; a cleared cookie alone is not proof.
+**Retry a failed sign-out:** If the API cannot confirm session deletion, it logs `session_deletion_failed` and returns `503` with `Retry-After: 1`. The browser keeps its cookie so it can retry the same sign-out request. Treat the session as active until sign-out succeeds.
 
 With signup enabled, `account_creation_failed` distinguishes a failed account write from an ordinary duplicate signup, even though both return 422. If expired-session cleanup fails, the API returns a generic 500 with a request ID and preserves Better Auth’s cookie expirations so the browser can discard the stale session.
 
@@ -110,6 +110,17 @@ A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API 
 
 `/health` checks whether the API process responds. Docker checks `/ready` instead: it asks PostgreSQL for `SELECT 1` through the API's pool, with a one-second response budget. A `503` means the database could not be reached or queried in time. A `200` does not test writes, schema compatibility, the worker or the receiver.
 
+PostgreSQL enforces these limits on each service connection:
+
+| Service | One SQL statement | Waiting for one lock | Idle in an open transaction |
+| ------- | ----------------: | -------------------: | --------------------------: |
+| API     |               3 s |               750 ms |                         5 s |
+| Worker  |               5 s |                1.5 s |                        10 s |
+
+These are separate from the five-second pool checkout limit and are not deadlines for a whole request. Migrations and maintenance commands inherit their database settings. If a publish times out during fan-out, its event insert rolls back; retry with the same idempotency key and body.
+
+If a database lock or statement timeout prevents recording a delivery outcome, the worker retries the database write for the same attempt while its lease is live. It does not resend the webhook during that retry. A connection failure before a response is recorded as a failed attempt with no HTTP status and the normal retry backoff. An HTTP response retains its status and any applicable `Retry-After` delay. If the lease expires before the outcome is recorded, the delivery can be sent again or, if its retry window has closed, marked as a dead letter.
+
 The Compose app starts an independent `queue-monitor`. Every five seconds it checks the oldest due delivery. At 30 seconds overdue it writes `ALERT queue overdue`; it writes `CLEARED queue overdue` once the oldest due age falls below the threshold. If PostgreSQL cannot be queried it reports `ALERT queue monitoring unavailable` instead. A failed query never clears an overdue alert. See `docker compose logs -f queue-monitor` for transitions or `docker compose ps` for current health. These are local alerts, with no external notification service.
 
 The monitor's login can read only the queue-age metric among the application tables and views. A single monitor keeps its two open-alert flags in the `monitor-state` volume. After a restart or container replacement it compares those flags with its first samples, including recovery that happened while it was offline. An active alert can be repeated after a restart. Keep the volume across upgrades; deleting it discards the alert history needed to report an earlier recovery.
@@ -119,6 +130,8 @@ If the saved flags are malformed, the monitor moves the original file to `alerts
 Docker automatically restarts the API, receiver, worker and queue monitor after a process exit. An intentional `docker compose stop` stays in effect until you start the service. Each worker's health check requires a completed poll within the last 30 seconds; empty polls count. Docker reports an unhealthy service but does not restart a still-running container solely for being unhealthy.
 
 On SIGTERM or SIGINT, the API stops taking new connections, lets active HTTP requests finish, then closes its database pool. A `/ready` request handled during the drain returns `503`; a new connection after the listener closes is refused instead. The shutdown budget is eight seconds in total (Compose allows twelve). If the budget expires or a connection drops before a publish response arrives, the client may not know whether the event committed. Once the API is ready again, retry with the **same idempotency key and body**. Use bounded backoff; a matching retry of a committed event returns its original ID instead of creating a second event.
+
+On the same signals, the worker stops starting claims and lets an in-flight delivery finish. It can retry recording the outcome until the original lease expires or 30 seconds after the signal, whichever comes first. It never resends the webhook during shutdown retries. A database write already in progress can finish after that cutoff. The process has a 42-second hard exit deadline, inside Compose’s 45-second grace period. If the outcome could not be recorded, the attempt remains subject to normal lease recovery, so a receiver that already accepted the webhook can see it again.
 
 If publishes succeed but deliveries appear stuck, run `npm run --silent queue:status` with the operator's database settings. In Compose, use `docker compose exec -T api node packages/database/src/queue-status-cli.ts`. This read-only command reports one number for the whole installation; it is not a tenant API.
 

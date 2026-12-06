@@ -142,7 +142,13 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "200":
-          description: Better Auth session response
+          description: Session revoked or already absent. Clears the browser session cookie.
+        "503":
+          description: Session deletion could not be confirmed. The cookie is retained so the client can retry.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying sign-out.
+              schema: { type: integer, example: 1 }
         default:
           description: Authentication request failed
       requestBody:

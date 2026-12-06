@@ -1,39 +1,48 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { pollHealthcheck } from "../../../packages/database/src/poll-health.ts";
 import { createPool } from "../../../packages/database/src/pool.ts";
+import { deliveryLeaseMs } from "../../../packages/database/src/deliveries.ts";
 import { SigningNotReady, verifiedWorker } from "./worker.ts";
 import { signingKey } from "../../../packages/webhooks/signatures.ts";
 
 const key = signingKey();
-const db = createPool();
-let stopping = false;
-process.once("SIGTERM", () => {
-  stopping = true;
-});
-process.once("SIGINT", () => {
-  stopping = true;
-});
+const db = createPool("worker");
+let drainUntil = Infinity;
+const stopping = () => Number.isFinite(drainUntil);
+function shutdown() {
+  if (stopping()) return;
+  drainUntil = performance.now() + deliveryLeaseMs;
+  // Allow an already-started checkout and statement to settle and close the
+  // pool. Compose gives the process 45s, including this last-resort deadline.
+  setTimeout(() => {
+    console.warn("Worker shutdown deadline reached");
+    process.exit(1);
+  }, 42000).unref();
+  console.log("Worker draining active delivery");
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
 const receiver =
   process.env.EVENTRELAY_COMPOSE === "1"
     ? "http://receiver:4000/webhooks"
     : undefined;
 let retryDelayMs = 500;
-const poll = verifiedWorker(db, receiver, key);
+const poll = verifiedWorker(db, receiver, key, () => drainUntil);
 // A successful empty poll is progress too. A responsive HTTP thread alone
 // cannot establish that a worker blocked on a database operation is polling.
 let lastPollMs = -Infinity;
 const health = receiver
-  ? pollHealthcheck(() => !stopping && performance.now() - lastPollMs < 30000)
+  ? pollHealthcheck(() => !stopping() && performance.now() - lastPollMs < 30000)
   : undefined;
 try {
-  while (!stopping) {
+  while (!stopping()) {
     try {
       const delivered = await poll();
       lastPollMs = performance.now();
       retryDelayMs = 500;
-      if (!delivered && !stopping) await delay(500);
+      if (!delivered && !stopping()) await delay(500);
     } catch (error) {
-      if (stopping) break;
+      if (stopping()) break;
       console.warn(
         error instanceof SigningNotReady
           ? `Receiver signing check failed; claims paused. Retrying in ${retryDelayMs} ms.`

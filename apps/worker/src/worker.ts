@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   claimDelivery,
   finishDelivery,
@@ -15,10 +16,15 @@ export async function deliverOne(
   receiver = mockEndpoint,
   key = signingKey(),
   onUnauthorized?: () => void,
+  drainDeadline = () => Infinity,
 ) {
+  if (Number.isFinite(drainDeadline())) return false;
   const claim = await claimDelivery(db);
   if (claim === null) return true;
   if (!claim) return false;
+  // Use the time PostgreSQL reported after granting the claim. The local
+  // timer bounds retries; PostgreSQL still checks ownership on every write.
+  const retryDeadline = performance.now() + claim.lease_remaining_ms;
   let status: number | null = null;
   let retryAfter: string | null = null;
   const blockedDestination = claim.url !== mockEndpoint;
@@ -51,8 +57,23 @@ export async function deliverOne(
       // Transport errors carry no HTTP status. Never persist the raw message or body.
     }
   }
-  await finishDelivery(db, claim, status, blockedDestination, retryAfter);
-  return true;
+  for (;;) {
+    try {
+      await finishDelivery(db, claim, status, blockedDestination, retryAfter);
+      // A false result means this attempt no longer owns the delivery.
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "55P03" && code !== "57014") throw error;
+      // A transport failure also needs a durable outcome and retry schedule.
+      // Only the canceled database write repeats, never the webhook.
+      if (performance.now() + 100 >= Math.min(retryDeadline, drainDeadline()))
+        throw error;
+      await delay(100);
+      if (performance.now() >= Math.min(retryDeadline, drainDeadline()))
+        throw error;
+    }
+  }
 }
 
 export class SigningNotReady extends Error {}
@@ -63,6 +84,7 @@ export function verifiedWorker(
   db: Pool,
   receiver = mockEndpoint,
   key = signingKey(),
+  drainDeadline = () => Infinity,
 ) {
   let ready = false;
   return async () => {
@@ -86,8 +108,14 @@ export function verifiedWorker(
       }
       if (!ready) throw new SigningNotReady();
     }
-    return deliverOne(db, receiver, key, () => {
-      ready = false;
-    });
+    return deliverOne(
+      db,
+      receiver,
+      key,
+      () => {
+        ready = false;
+      },
+      drainDeadline,
+    );
   };
 }

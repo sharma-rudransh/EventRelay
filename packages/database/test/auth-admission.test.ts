@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import type { BetterAuthOptions } from "better-auth";
-import { Pool } from "pg";
 import request from "supertest";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { createApp } from "../../../apps/api/src/app.ts";
@@ -18,6 +17,9 @@ vi.mock("better-auth", async (importOriginal) => {
     betterAuth: (options: BetterAuthOptions) =>
       auth.betterAuth({
         ...options,
+        // Better Auth skips origin checks in test mode; exercise the router's
+        // production cookie/origin policy alongside the real rate limiter.
+        advanced: { ...options.advanced, disableOriginCheck: false },
         rateLimit: { ...options.rateLimit, max: 1 },
       }),
   };
@@ -60,43 +62,52 @@ afterAll(async () => {
   }
 });
 
-it("logs a failed session deletion once and lets the same peer retry sign-out", async () => {
-  const client = request(closed);
+it("preserves the cookie on a sign-out lock timeout and revokes the session on retry", async () => {
+  const apiPool = createPool("api");
+  const logger = { error: vi.fn(), warn: vi.fn() };
+  const client = request(createApp(apiPool, origin, secret, { logger }));
   const protectedRoute = "/v1/organizations";
-  await client.get(protectedRoute).set("Cookie", sessionCookie).expect(200);
-  await client
-    .post("/api/auth/sign-out")
-    .set("Origin", origin)
-    .send({})
-    .expect(200);
-  const logout = (api: typeof client) =>
-    api
+  const logout = () =>
+    client
       .post("/api/auth/sign-out")
       .set("Origin", origin)
       .set("Cookie", sessionCookie)
-      .send({})
-      .expect(200);
-  const readOnly = new Pool({ options: "-c default_transaction_read_only=on" });
-  const logger = { error: vi.fn(), warn: vi.fn() };
+      .send({});
+  const holder = await pool.connect();
   try {
-    const failing = request(createApp(readOnly, origin, secret, { logger }));
-    const response = await logout(failing);
-    expect(response.body.success).toBe(true);
-    expect(
-      response
-        .get("Set-Cookie")
-        ?.some((v) => v.includes("session_token=;") && v.includes("Max-Age=0")),
-    ).toBe(true);
-    await client.get(protectedRoute).set("Cookie", sessionCookie).expect(200);
+    await logout().set("Origin", "https://other.example.test").expect(403);
+    await holder.query("BEGIN");
+    const locked = await holder.query(
+      `SELECT s.id FROM session s JOIN "user" u ON s."userId"=u.id
+       WHERE u.email=$1 FOR UPDATE OF s`,
+      [existing.email],
+    );
+    expect(locked.rowCount).toBe(1);
+    const response = await logout()
+      .expect(503)
+      .expect("Retry-After", "1")
+      .expect("Cache-Control", "no-store");
+    expect(response.body.code).toBe("SIGN_OUT_UNAVAILABLE");
+    expect(response.get("Set-Cookie")).toBeUndefined();
     expect(logger.error.mock.calls).toEqual([
       [{ event: "session_deletion_failed" }],
     ]);
-    expect(logger.warn).not.toHaveBeenCalled();
+    await holder.query("COMMIT");
+
+    const success = await logout().expect(200);
+    expect(success.body.success).toBe(true);
+    expect(
+      success
+        .get("Set-Cookie")
+        ?.some((v) => v.includes("session_token=;") && v.includes("Max-Age=0")),
+    ).toBe(true);
+    await client.get(protectedRoute).set("Cookie", sessionCookie).expect(401);
+    await logout().expect(200); // Retrying an already committed deletion is safe.
   } finally {
-    await readOnly.end();
+    await holder.query("ROLLBACK");
+    holder.release();
+    await apiPool.end();
   }
-  await logout(client);
-  await client.get(protectedRoute).set("Cookie", sessionCookie).expect(401);
 });
 
 it("keeps registration closed without creating a user or session", async () => {

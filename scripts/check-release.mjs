@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import {
   setImmediate as afterPoll,
   setTimeout as delay,
@@ -230,6 +231,31 @@ try {
     );
   }
   await checkApiDrain(env, compose);
+  const workerGrace = execFileSync(
+    "docker",
+    [
+      "inspect",
+      "--format",
+      "{{.Config.StopTimeout}}",
+      compose(["ps", "-q", "worker"], true),
+    ],
+    { encoding: "utf8" },
+  ).trim();
+  const drainFixture = fileURLToPath(
+    new URL("./check-worker-drain.mjs", import.meta.url),
+  );
+  compose([
+    "run",
+    "--rm",
+    "-T",
+    "--no-deps",
+    "-v",
+    `${drainFixture}:/app/scripts/check-worker-drain.mjs:ro`,
+    "worker",
+    "node",
+    "scripts/check-worker-drain.mjs",
+    workerGrace,
+  ]);
   await runRecoveryDrill(env, "--check-teardown-contention");
   const start = performance.now();
   await runRecoveryDrill(env, "--check-worker-recovery");
