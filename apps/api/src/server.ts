@@ -1,7 +1,7 @@
 import { createApp } from "./app.ts";
 import { createPool } from "../../../packages/database/src/pool.ts";
 
-const database = createPool();
+const database = createPool("api");
 let draining = false;
 const app = createApp(
   database,

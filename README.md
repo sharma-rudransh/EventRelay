@@ -110,6 +110,15 @@ A busy admission returns `429 admission_busy` and `Retry-After: 1`. In each API 
 
 `/health` checks whether the API process responds. Docker checks `/ready` instead: it asks PostgreSQL for `SELECT 1` through the API's pool, with a one-second response budget. A `503` means the database could not be reached or queried in time. A `200` does not test writes, schema compatibility, the worker or the receiver.
 
+PostgreSQL enforces these limits on each service connection:
+
+| Service | One SQL statement | Waiting for one lock | Idle in an open transaction |
+| ------- | ----------------: | -------------------: | --------------------------: |
+| API     |               3 s |               750 ms |                         5 s |
+| Worker  |               5 s |                1.5 s |                        10 s |
+
+These are separate from the five-second pool checkout limit and are not deadlines for a whole request. Migrations and maintenance commands inherit their database settings. If a publish times out during fan-out, its event insert rolls back; retry with the same idempotency key and body. If recording a receiver response times out, the delivery can be sent again after its lease expires, even if the receiver already processed it.
+
 The Compose app starts an independent `queue-monitor`. Every five seconds it checks the oldest due delivery. At 30 seconds overdue it writes `ALERT queue overdue`; it writes `CLEARED queue overdue` once the oldest due age falls below the threshold. If PostgreSQL cannot be queried it reports `ALERT queue monitoring unavailable` instead. A failed query never clears an overdue alert. See `docker compose logs -f queue-monitor` for transitions or `docker compose ps` for current health. These are local alerts, with no external notification service.
 
 The monitor's login can read only the queue-age metric among the application tables and views. A single monitor keeps its two open-alert flags in the `monitor-state` volume. After a restart or container replacement it compares those flags with its first samples, including recovery that happened while it was offline. An active alert can be repeated after a restart. Keep the volume across upgrades; deleting it discards the alert history needed to report an earlier recovery.

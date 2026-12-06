@@ -5,7 +5,7 @@ import { SigningNotReady, verifiedWorker } from "./worker.ts";
 import { signingKey } from "../../../packages/webhooks/signatures.ts";
 
 const key = signingKey();
-const db = createPool();
+const db = createPool("worker");
 let stopping = false;
 process.once("SIGTERM", () => {
   stopping = true;
