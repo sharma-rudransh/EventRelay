@@ -69,7 +69,7 @@ async function request(
       response.status,
       result.message ??
         String(result.error ?? response.statusText).replaceAll("_", " "),
-      result.code,
+      result.code ?? result.error,
     );
   }
   return response;

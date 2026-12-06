@@ -1,14 +1,22 @@
 "use client";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { api, ApiError, message } from "./client";
 
 export type Submission = {
   key: string;
   body: { type: string; data: Record<string, unknown> };
+  rejection?: string;
 };
 export type SubmissionRecovery = {
-  submissions: Map<string, Submission>;
-  scope: string;
+  current?: Submission;
+  update: Dispatch<SetStateAction<Submission | undefined>>;
 };
 
 export function SendEvent({
@@ -20,21 +28,23 @@ export function SendEvent({
   inspect: (id: string) => void;
   recovery?: SubmissionRecovery;
 }) {
-  const [restored] = useState(() => recovery?.submissions.get(recovery.scope));
-  const [type, setType] = useState(restored?.body.type ?? "");
+  const [local, setLocal] = useState<Submission>();
+  const draft = recovery ? recovery.current : local;
+  const update = recovery?.update ?? setLocal;
+  const pending = draft?.rejection ? undefined : draft;
+  const [type, setType] = useState(draft?.body.type ?? "");
   const [text, setText] = useState(() =>
-    JSON.stringify(restored?.body.data ?? {}),
+    JSON.stringify(draft?.body.data ?? {}),
   );
   const [error, setError] = useState(
-    restored
+    pending
       ? "The previous submission is unconfirmed. Retry to check its outcome."
       : "",
   );
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState("");
   const sending = useRef(false);
-  const pending = useRef<Submission | null>(restored ?? null);
-  const uncertain = useRef(!!restored);
+  const uncertain = useRef(!!pending);
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -42,14 +52,17 @@ export function SendEvent({
       mounted.current = false;
     };
   }, []);
-  function forget(submission: Submission) {
-    if (recovery && recovery.submissions.get(recovery.scope) === submission)
-      recovery.submissions.delete(recovery.scope);
-  }
+  useEffect(() => {
+    if (!draft?.rejection) return;
+    setError(draft.rejection);
+    uncertain.current = false;
+    update((current) => (current === draft ? undefined : current));
+  }, [draft, update]);
   async function send(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (sending.current || accepted) return;
-    if (!pending.current) {
+    let submission = pending;
+    if (!submission) {
       let data;
       try {
         data = JSON.parse(text, (_key, value: unknown) => {
@@ -78,13 +91,13 @@ export function SendEvent({
         );
         return;
       }
-      pending.current = {
+      submission = {
         key: crypto.randomUUID(),
         body: { type: type.trim(), data },
       };
-      recovery?.submissions.set(recovery.scope, pending.current);
+      update(submission);
     }
-    const submission = pending.current;
+    const attempt = submission;
     sending.current = true;
     setBusy(true);
     setError("");
@@ -97,9 +110,28 @@ export function SendEvent({
         submission.key,
       );
       if (!mounted.current) return;
-      forget(submission);
+      update((current) => (current === attempt ? undefined : current));
       setAccepted(id);
     } catch (err) {
+      // These API responses reject this exact payload before it can be accepted.
+      // Update its scoped draft even if another workspace is now on screen.
+      if (
+        err instanceof ApiError &&
+        ((err.status === 400 &&
+          ["invalid_event_request", "invalid_request"].includes(
+            err.code ?? "",
+          )) ||
+          (err.status === 413 && err.code === "invalid_request"))
+      ) {
+        const rejection =
+          err.status === 413
+            ? "Event not accepted: reduce the request to 64 KiB or less."
+            : `Event not accepted: ${message(err)}. Edit the payload and try again.`;
+        update((current) =>
+          current === attempt ? { ...attempt, rejection } : current,
+        );
+        return;
+      }
       if (!mounted.current) return;
       if (err instanceof ApiError && err.status < 500 && err.status !== 429) {
         if (uncertain.current) {
@@ -107,8 +139,7 @@ export function SendEvent({
             `Retry refused: ${message(err)}. The original submission is still unconfirmed. Retry with the same account once access is restored.`,
           );
         } else {
-          forget(submission);
-          pending.current = null;
+          update((current) => (current === attempt ? undefined : current));
           setError(`Event not accepted: ${message(err)}.`);
         }
       } else if (err instanceof ApiError && err.status === 429) {
@@ -126,7 +157,6 @@ export function SendEvent({
   }
   function reset() {
     uncertain.current = false;
-    pending.current = null;
     setAccepted("");
     setError("");
   }
@@ -155,7 +185,7 @@ export function SendEvent({
               onChange={(e) => setType(e.target.value)}
               maxLength={128}
               required
-              readOnly={!!pending.current}
+              readOnly={!!pending}
             />
           </label>
           <label>
@@ -166,7 +196,7 @@ export function SendEvent({
               rows={4}
               spellCheck={false}
               required
-              readOnly={!!pending.current}
+              readOnly={!!pending}
             />
           </label>
           <p>
@@ -178,7 +208,7 @@ export function SendEvent({
             <button className="primary" disabled={busy}>
               {busy
                 ? "Publishing…"
-                : pending.current
+                : pending
                   ? "Retry submission"
                   : "Publish event"}
             </button>

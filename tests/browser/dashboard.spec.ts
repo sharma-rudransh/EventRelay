@@ -120,6 +120,25 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByText("Send event", { exact: true }).click();
   await page.getByLabel("Event type", { exact: true }).fill("lab.reject");
+  // The first validation response is lost. The same payload is definitively
+  // rejected on retry and must be editable before sending a corrected event.
+  const dataField = page.getByLabel("Event data (JSON)");
+  await dataField.fill('{"nested":'.repeat(70) + "0" + "}".repeat(70));
+  await page.route(
+    `**${path}/events`,
+    async (route) => {
+      expect((await route.fetch()).status()).toBe(400);
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Publish event" }).click();
+  await page.getByRole("button", { name: "Retry submission" }).click();
+  await expect(page.locator(".event-compose").getByRole("alert")).toContainText(
+    "Edit the payload",
+  );
+  await expect(dataField).toBeEditable();
+  await dataField.fill("{}");
   let committedId = "";
   await page.route(
     `**${path}/events`,

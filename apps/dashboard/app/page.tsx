@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Activity, ArrowRight, Waypoints, Webhook, Radio } from "lucide-react";
 import { Workspace } from "./workspace";
 import { api, ApiError, memberships, message, type Org } from "./client";
-import type { Submission } from "./send-event";
+import type { Submission, SubmissionRecovery } from "./send-event";
 function Brand() {
   return (
     <span className="brand">
@@ -17,7 +17,9 @@ function Brand() {
 export default function Page() {
   const [compact, setCompact] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
-  const [submissions] = useState(() => new Map<string, Submission>());
+  const [submissions, setSubmissions] = useState(
+    () => new Map<string, Submission>(),
+  );
   const [orgs, setOrgs] = useState<Org[] | null>(null),
     [org, setOrg] = useState(""),
     [screen, setScreen] = useState<
@@ -29,6 +31,21 @@ export default function Page() {
     >("loading"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const scope = JSON.stringify([userId, org]);
+  const updateSubmission = useCallback<SubmissionRecovery["update"]>(
+    (action) => {
+      setSubmissions((previous) => {
+        const current = previous.get(scope);
+        const next = typeof action === "function" ? action(current) : action;
+        if (next === current) return previous;
+        const entries = new Map(previous);
+        if (next) entries.set(scope, next);
+        else entries.delete(scope);
+        return entries;
+      });
+    },
+    [scope],
+  );
   const load = useCallback(async (preferred?: string) => {
     setError("");
     try {
@@ -107,7 +124,7 @@ export default function Page() {
   }
   const signout = async () => {
     await api("/api/auth/sign-out", "POST", {});
-    submissions.clear();
+    setSubmissions(new Map());
     await load();
   };
   if (screen === "loading")
@@ -121,10 +138,10 @@ export default function Page() {
       <Workspace
         compact={compact}
         toggleCompact={() => setCompact((value) => !value)}
-        key={JSON.stringify([userId, org])}
+        key={scope}
         recovery={
           userId
-            ? { submissions, scope: JSON.stringify([userId, org]) }
+            ? { current: submissions.get(scope), update: updateSubmission }
             : undefined
         }
         org={orgs.find((o) => o.id === org)!}

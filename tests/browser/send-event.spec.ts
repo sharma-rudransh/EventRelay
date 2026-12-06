@@ -1,6 +1,81 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
+test("a late size rejection restores an editable draft without clearing the other organization's retry", async ({
+  page,
+}) => {
+  const [a, b] = [randomUUID(), randomUUID()];
+  const keys: string[] = [];
+  await page.route("**/v1/organizations", (r) =>
+    r.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [
+        { id: a, name: "First", role: "owner" },
+        { id: b, name: "Second", role: "owner" },
+      ],
+    }),
+  );
+  await page.route("**/dashboard*", (r) =>
+    r.fulfill({ json: { events: [], endpoints: [], detail: null } }),
+  );
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**/${a}/events`, async (r) => {
+    await gate;
+    await r.fulfill({ status: 413, json: { error: "invalid_request" } });
+  });
+  await page.route(`**/${b}/events`, (r) => {
+    keys.push(r.request().headers()["idempotency-key"]);
+    return keys.length === 1
+      ? r.abort("failed")
+      : r.fulfill({ status: 200, json: { id: randomUUID() } });
+  });
+  const open = async () => {
+    await page.getByRole("button", { name: "Events", exact: true }).click();
+    await page.getByText("Send event", { exact: true }).click();
+  };
+  const type = page.getByLabel("Event type", { exact: true });
+  const publish = page.getByRole("button", { name: "Publish event" });
+  const org = page.getByRole("combobox", { name: "Organization" });
+  await page.goto("/");
+  await open();
+  await type.fill("first.event");
+  await page
+    .getByLabel("Event data (JSON)")
+    .fill(JSON.stringify({ note: "x".repeat(65536) }));
+  const rejected = page.waitForResponse(
+    (r) => r.url().endsWith(`/${a}/events`) && r.status() === 413,
+  );
+  await publish.click();
+  try {
+    await org.selectOption(b);
+    await open();
+    await type.fill("second.event");
+    await publish.click();
+    await expect(
+      page.getByRole("button", { name: "Retry submission" }),
+    ).toBeVisible();
+  } finally {
+    release();
+  }
+  await rejected;
+  await org.selectOption(a);
+  await open();
+  await expect(type).toHaveValue("first.event");
+  await expect(page.locator(".event-compose").getByRole("alert")).toContainText(
+    "64 KiB",
+  );
+  await expect(page.getByLabel("Event data (JSON)")).toBeEditable();
+  await org.selectOption(b);
+  await open();
+  await page.getByRole("button", { name: "Retry submission" }).click();
+  await expect(page.getByText(/Event accepted:/)).toBeVisible();
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
 test("an unconfirmed submission is not restored for another owner of the same workspace", async ({
   page,
 }) => {
