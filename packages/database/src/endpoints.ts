@@ -46,6 +46,10 @@ export async function retireEndpoint(
       `UPDATE endpoints SET enabled=false,retired_at=clock_timestamp(),retirement_receipt=$3 WHERE organization_id=$1 AND id=$2`,
       [org, id, receipt],
     );
+    await tx.query(
+      "DELETE FROM endpoint_signing_keys WHERE organization_id=$1 AND endpoint_id=$2",
+      [org, id],
+    );
     return receipt;
   });
 }

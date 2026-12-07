@@ -670,6 +670,81 @@ paths:
                   type: boolean
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/endpoints/{id}/signing-key:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+    get:
+      summary: Read signing setup metadata as an owner
+      security: [{ Session: [] }]
+      responses:
+        "200":
+          description: Only the current revision, state and last change are visible.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, state, changedAt]
+                properties:
+                  revision: { type: integer, minimum: 0 }
+                  state: { type: string, enum: [none, staged, revoked] }
+                  changedAt: { type: string, format: date-time, nullable: true }
+        "401": { $ref: "#/components/responses/Status401" }
+        "404": { $ref: "#/components/responses/Status404" }
+    post:
+      summary: Issue, sample or revoke a staged endpoint signing key as an owner
+      security: [{ Session: [] }]
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, expectedRevision]
+              properties:
+                action: { type: string, enum: [issue, sample, revoke] }
+                expectedRevision:
+                  { type: integer, minimum: 0, maximum: 2147483646 }
+      responses:
+        "201":
+          description: Issued or replaced; secret is revealed once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, state, secret]
+                properties:
+                  revision: { type: integer }
+                  state: { type: string, enum: [staged] }
+                  secret: { type: string, pattern: "^[0-9a-f]{64}$" }
+        "200":
+          description: Revocation result or locally verifiable synthetic sample. No network request is made.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [revision, state]
+                    properties:
+                      revision: { type: integer }
+                      state: { type: string, enum: [revoked] }
+                  - type: object
+                    required: [revision, body, headers]
+                    properties:
+                      revision: { type: integer }
+                      body: { type: string }
+                      headers:
+                        { type: object, additionalProperties: { type: string } }
+        "400": { $ref: "#/components/responses/Status400" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "403": { $ref: "#/components/responses/Status403" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "409": { description: Revision changed or no key is staged. }
+        "429": { $ref: "#/components/responses/Status429" }
+        "503": { description: Key material unavailable. }
   /v1/organizations/{org}/endpoints/{id}/verification:
     parameters:
       - $ref: "#/components/parameters/org"

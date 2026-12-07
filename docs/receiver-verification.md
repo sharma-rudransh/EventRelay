@@ -50,3 +50,7 @@ Each challenge allows one check. Four verification slots are shared per API proc
 If the response was lost, read `base` and compare the candidate ID: `verified` means the check succeeded; `pending` means the challenge has not been claimed; `attempted` means it was claimed and may still be finishing. Reading status does not take the tenant's publish lock. A successful result records ownership at check time, not permanent reachability.
 
 Issuing a new candidate replaces the old one, even for the same URL. An older check cannot verify its replacement. Retired endpoints cannot issue or complete checks. A stale backup can restore old proof metadata; do not use it as authorization for routing.
+
+For an `attempted` check with a lost response, wait for that candidate to become `verified` or `expired` before replacing it. This preserves a result that might still be in flight.
+
+Next: [Stage an endpoint signing key](endpoint-signing.md).

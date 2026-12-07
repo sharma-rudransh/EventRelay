@@ -7,6 +7,7 @@ import {
 } from "express";
 import type { Pool } from "pg";
 import { mountReceiverVerification } from "./receiver-verification.ts";
+import { mountEndpointSigning } from "./endpoint-signing.ts";
 import {
   dashboard,
   setEndpointEnabled,
@@ -205,6 +206,7 @@ export function tenantRoutes(
   );
   router.use("/organizations", json({ limit: "8kb" }));
   mountReceiverVerification(router, db);
+  mountEndpointSigning(router, db);
   router.get("/organizations", async (_req, res) => {
     const organizations = await listOrganizations(db, res.locals.userId);
     res.set("X-EventRelay-User-ID", res.locals.userId).json(organizations);
