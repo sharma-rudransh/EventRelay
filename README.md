@@ -39,6 +39,8 @@ If migration fails with `canceling statement due to lock timeout` (`55P03`), the
 
 The [OpenAPI contract](docs/openapi.yaml) describes the public API and the session calls used by the dashboard. Run `npm run check:openapi` to validate it locally.
 
+Owners can [verify a proposed HTTPS receiver](docs/receiver-verification.md) on an operator-approved host. Verification sends no event data and does not switch the worker away from the controlled receiver.
+
 **Troubleshoot an API 500:** Take the `X-Request-ID` response header and find the matching `requestId` in `docker compose logs api`. The `api_request_error` JSON record contains the HTTP method, the configured route pattern (not the requested URL), and a safe error code. For example, `db_missing_relation` means PostgreSQL could not find a required table. Unknown causes use `internal_error`. The response body stays `{"error":"internal_error"}`. This is error logging, not an access log: ordinary client errors, rate limits, and an unavailable readiness probe do not create these records.
 
 **Retry a failed sign-out:** If the API cannot confirm session deletion, it logs `session_deletion_failed` and returns `503` with `Retry-After: 1`. The browser keeps its cookie so it can retry the same sign-out request. Treat the session as active until sign-out succeeds.

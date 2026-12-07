@@ -189,6 +189,7 @@ try {
     pg("pg_dump", "-Fc", "-f", "/tmp/before.dump", "source");
     assert.deepEqual(await next.migrate(source), [
       "012_endpoint_subscriptions.sql",
+      "013_receiver_proofs.sql",
     ]);
     const fanout = async (db, id) =>
       (
