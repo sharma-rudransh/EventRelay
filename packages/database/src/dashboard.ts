@@ -11,7 +11,7 @@ export async function setEndpointEnabled(
   return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return false;
     const result = await tx.query(
-      "UPDATE endpoints SET enabled=$3 WHERE organization_id=$1 AND id=$2",
+      "UPDATE endpoints SET enabled=$3 WHERE organization_id=$1 AND id=$2 AND retired_at IS NULL",
       [org, id, enabled],
     );
     return result.rowCount === 1;
@@ -37,6 +37,7 @@ export async function dashboard(
       SELECT r.*,count(d.id)::int AS total,
         count(*) FILTER (WHERE d.state='delivered')::int AS delivered,
         count(*) FILTER (WHERE d.state='dead_letter')::int AS dead,
+        count(*) FILTER (WHERE d.state='canceled')::int AS canceled,
         count(*) FILTER (WHERE d.state IN ('pending','retry_wait','processing'))::int AS active
       FROM recent r LEFT JOIN deliveries d ON d.event_id=r.id GROUP BY r.id,r.type,r.created_at
     ), inspected AS (
@@ -45,13 +46,15 @@ export async function dashboard(
     )
     SELECT
       COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY created_at DESC,id DESC) FROM activity a),'[]') AS events,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',event_type,'enabled',enabled) ORDER BY created_at,id)
-        FROM endpoints WHERE organization_id=member.org AND event_type IS NOT NULL),'[]') AS endpoints,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',types[1],'types',types,'enabled',enabled) ORDER BY created_at,id)
+        FROM endpoints e CROSS JOIN LATERAL (SELECT array_agg(s.event_type ORDER BY s.event_type) AS types FROM subscriptions s
+          WHERE s.organization_id=e.organization_id AND s.endpoint_id=e.id) sub
+        WHERE e.organization_id=member.org AND e.retired_at IS NULL AND types IS NOT NULL),'[]') AS endpoints,
       (SELECT jsonb_build_object('id',i.id,'type',i.type,'data',i.data,'lab_scenario',i.lab_scenario,'deliveries',COALESCE((
         SELECT jsonb_agg(jsonb_build_object('id',d.id,'state',d.state,'endpoint',d.endpoint_id,'count',d.attempt_count,
-          'replayed',d.cycle_start > 0,'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
+          'retired',ep.retired_at IS NOT NULL,'revision',d.destination_revision,'replayed',d.cycle_start > 0,'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
             (SELECT number,outcome,http_status,started_at FROM delivery_attempts WHERE delivery_id=d.id ORDER BY number DESC LIMIT 6) a),'[]'))
-          ORDER BY d.id) FROM deliveries d WHERE d.event_id=i.id),'[]')) FROM inspected i) AS detail
+          ORDER BY d.id) FROM deliveries d JOIN endpoints ep ON ep.id=d.endpoint_id WHERE d.event_id=i.id),'[]')) FROM inspected i) AS detail
     FROM member`,
     [org, user, selected],
   );

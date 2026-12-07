@@ -26,19 +26,57 @@ export async function subscribeEndpoint(
 ) {
   return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return;
-    const endpoints = await tx.query(
-      "SELECT 1 FROM endpoints WHERE organization_id=$1 LIMIT $2",
-      [org, tenantLimits.subscriptions],
+    const endpoints = await tx.query<{ active: boolean }>(
+      "SELECT retired_at IS NULL AS active FROM endpoints WHERE organization_id=$1 LIMIT $2",
+      [org, tenantLimits.retainedEndpoints],
     );
-    if (endpoints.rows.length >= tenantLimits.subscriptions)
+    if (endpoints.rows.length >= tenantLimits.retainedEndpoints)
+      return "inventory_limit" as const;
+    if (
+      endpoints.rows.filter((ep) => ep.active).length >=
+        tenantLimits.subscriptions ||
+      !(await subscriptionRoom(tx, org))
+    )
       return "limit" as const;
     const result = await tx.query<{ id: string }>(
-      `INSERT INTO endpoints (organization_id, url, event_type)
-     SELECT organization_id, $3, $4 FROM memberships
-     WHERE organization_id = $1 AND user_id = $2 AND role = 'owner' RETURNING id`,
-      [org, owner, mockEndpoint, type],
+      `SELECT create_receiver($1,$2,$3) AS id`,
+      [org, mockEndpoint, type],
     );
     return result.rows.at(0);
+  });
+}
+
+async function subscriptionRoom(tx: PoolClient, org: string) {
+  const r = await tx.query(
+    `SELECT 1 FROM endpoints e JOIN subscriptions s ON s.organization_id=e.organization_id AND s.endpoint_id=e.id
+    WHERE e.organization_id=$1 AND e.retired_at IS NULL LIMIT $2`,
+    [org, tenantLimits.subscriptions],
+  );
+  return r.rows.length < tenantLimits.subscriptions;
+}
+export async function addSubscription(
+  db: Pool,
+  org: string,
+  owner: string,
+  id: string,
+  type: string,
+) {
+  return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
+    if (!(await lockTenant(tx, org, owner))) return 404;
+    const ep = await tx.query(
+      `SELECT EXISTS(SELECT 1 FROM subscriptions WHERE organization_id=$1 AND endpoint_id=$2 AND event_type=$3) AS present
+      FROM endpoints WHERE organization_id=$1 AND id=$2 AND retired_at IS NULL`,
+      [org, id, type],
+    );
+    if (!ep.rowCount) return 404;
+    if (ep.rows[0].present) return 200;
+    if (!(await subscriptionRoom(tx, org))) return 409;
+    await tx.query("INSERT INTO subscriptions VALUES($1,$2,$3)", [
+      org,
+      id,
+      type,
+    ]);
+    return 201;
   });
 }
 
@@ -84,8 +122,15 @@ export async function publishEvent(
       );
       if (recent.rows.length >= tenantLimits.eventsPerMinute)
         return { status: 429, error: "publish_rate_limited" };
-      const endpoints = await tx.query<{ id: string }>(
-        "SELECT id FROM endpoints WHERE organization_id=$1 AND enabled AND (($4::uuid IS NULL AND event_type=$2) OR (id=$4 AND url=$5)) LIMIT $3",
+      const endpoints = await tx.query<{
+        id: string;
+        current_revision: number;
+      }>(
+        `SELECT e.id,e.current_revision FROM endpoints e JOIN destination_revisions r
+         ON (r.organization_id,r.endpoint_id,r.revision)=(e.organization_id,e.id,e.current_revision)
+         WHERE e.organization_id=$1 AND e.enabled AND e.retired_at IS NULL AND
+          (($4::uuid IS NULL AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.organization_id=e.organization_id AND s.endpoint_id=e.id AND s.event_type=$2))
+          OR (e.id=$4 AND r.url=$5)) LIMIT $3`,
         [
           org,
           type,
@@ -104,8 +149,13 @@ export async function publishEvent(
       );
       const id = inserted.rows[0].id;
       await tx.query(
-        "INSERT INTO deliveries (organization_id,event_id,endpoint_id) SELECT $1,$2,unnest($3::uuid[])",
-        [org, id, endpoints.rows.map((ep) => ep.id)],
+        "INSERT INTO deliveries (organization_id,event_id,endpoint_id,destination_revision) SELECT $1,$2,* FROM unnest($3::uuid[],$4::integer[])",
+        [
+          org,
+          id,
+          endpoints.rows.map((ep) => ep.id),
+          endpoints.rows.map((ep) => ep.current_revision),
+        ],
       );
       return { status: 202, id };
     },

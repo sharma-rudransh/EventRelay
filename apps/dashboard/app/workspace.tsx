@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { labResult } from "./lab-result";
 import { ApiKeys } from "./api-keys";
+import { RetirementReceipt, type Receipt } from "./retirement-receipt";
 import { SendEvent, type SubmissionRecovery } from "./send-event";
 import {
   Activity,
@@ -70,9 +71,13 @@ function summary(e: EventRow) {
     ? "dead_letter"
     : e.active
       ? "in_progress"
-      : e.delivered
-        ? "delivered"
-        : "no_deliveries";
+      : e.canceled
+        ? e.canceled === e.total
+          ? "canceled"
+          : "partly_canceled"
+        : e.delivered
+          ? "delivered"
+          : "no_deliveries";
 }
 export function Workspace({
   recovery,
@@ -105,6 +110,11 @@ export function Workspace({
     [endpoint, setEndpoint] = useState(""),
     [scenario, setScenario] = useState("retry_once");
   const root = "/v1/organizations/" + org.id;
+  const [retirement, setRetirement] = useState<{
+    id: string;
+    receipt: Receipt;
+  } | null>(null);
+  const [manage, setManage] = useState("");
   const [hintDismissed, dismissHint] = useState(false);
   const [keyboardHints, setKeyboardHints] = useState(false);
   useEffect(() => {
@@ -246,8 +256,9 @@ export function Workspace({
       delivered: a.delivered + e.delivered,
       active: a.active + e.active,
       dead: a.dead + e.dead,
+      canceled: a.canceled + (e.canceled ?? 0),
     }),
-    { delivered: 0, active: 0, dead: 0 },
+    { delivered: 0, active: 0, dead: 0, canceled: 0 },
   );
   const detail = data?.detail;
   const attention =
@@ -323,7 +334,10 @@ export function Workspace({
                     ))}
                 </ol>
                 {d.count > 6 && <small>Latest six attempts shown.</small>}
-                {owner && d.state === "dead_letter" && (
+                {d.state === "canceled" && (
+                  <p>Endpoint retired. No further attempts will be made.</p>
+                )}
+                {owner && !d.retired && d.state === "dead_letter" && (
                   <button
                     disabled={busy || offline}
                     onClick={() =>
@@ -576,9 +590,11 @@ export function Workspace({
                           ? attention.dead
                             ? "Dead letters need attention"
                             : "Deliveries in progress"
-                          : totals.delivered
-                            ? "Recent deliveries are complete"
-                            : "No matching deliveries"}
+                          : totals.canceled
+                            ? `${totals.canceled} ${totals.canceled === 1 ? "delivery canceled" : "deliveries canceled"}`
+                            : totals.delivered
+                              ? "Recent deliveries are complete"
+                              : "No matching deliveries"}
                       </h2>
                       <p>
                         Based on the latest {events.length}{" "}
@@ -758,7 +774,10 @@ export function Workspace({
             <section className="panel">
               <div className="panel-head">
                 <h2>Receiver subscriptions</h2>
-                <span className="count">{eps.length} / 16</span>
+                <span className="count">
+                  {eps.reduce((n, ep) => n + (ep.types?.length ?? 1), 0)} / 16
+                  subscriptions
+                </span>
               </div>
               {owner && (
                 <form className="inline-form" onSubmit={add}>
@@ -778,31 +797,101 @@ export function Workspace({
               )}
               {!eps.length && <p className="empty">No subscriptions yet.</p>}
               {eps.map((ep) => (
-                <div className="endpoint" key={ep.id}>
-                  <Webhook />
-                  <span>
-                    <strong>{ep.type}</strong>
-                    <small>Controlled receiver · {shortId(ep.id)}</small>
-                  </span>
-                  <Badge state={ep.enabled ? "enabled" : "paused"} />
-                  {owner && (
-                    <button
-                      aria-label={(ep.enabled ? "Pause " : "Resume ") + ep.type}
-                      disabled={busy || offline}
-                      onClick={() =>
-                        void act(async () => {
-                          await api(root + "/endpoints/" + ep.id, "PATCH", {
-                            enabled: !ep.enabled,
+                <div key={ep.id}>
+                  <div className="endpoint">
+                    <Webhook />
+                    <span>
+                      <strong>{(ep.types ?? [ep.type]).join(", ")}</strong>
+                      <small>Controlled receiver · {shortId(ep.id)}</small>
+                    </span>
+                    <Badge state={ep.enabled ? "enabled" : "paused"} />
+                    {owner && (
+                      <button
+                        aria-label={
+                          (ep.enabled ? "Pause " : "Resume ") + ep.type
+                        }
+                        disabled={busy || offline}
+                        onClick={() =>
+                          void act(async () => {
+                            await api(root + "/endpoints/" + ep.id, "PATCH", {
+                              enabled: !ep.enabled,
+                            });
+                          })
+                        }
+                      >
+                        {ep.enabled ? <Pause size={15} /> : <Play size={15} />}
+                        {ep.enabled ? "Pause" : "Resume"}
+                      </button>
+                    )}
+                    {owner && (
+                      <button
+                        aria-label={`Manage endpoint ${ep.type}`}
+                        aria-expanded={manage === ep.id}
+                        disabled={busy || offline}
+                        onClick={() => setManage(manage === ep.id ? "" : ep.id)}
+                      >
+                        Manage
+                      </button>
+                    )}
+                  </div>
+                  {owner && manage === ep.id && (
+                    <div className="endpoint-options">
+                      <form
+                        className="inline-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const form = e.currentTarget;
+                          const type = new FormData(form).get("type");
+                          void act(async () => {
+                            await api(
+                              `${root}/endpoints/${ep.id}/subscriptions`,
+                              "POST",
+                              { type },
+                            );
+                            form.reset();
                           });
-                        })
-                      }
-                    >
-                      {ep.enabled ? <Pause size={15} /> : <Play size={15} />}
-                      {ep.enabled ? "Pause" : "Resume"}
-                    </button>
+                        }}
+                      >
+                        <label>
+                          Additional event type
+                          <input name="type" required maxLength={128} />
+                        </label>
+                        <button disabled={busy || offline}>Subscribe</button>
+                      </form>
+                      <details>
+                        <summary>Retire this endpoint</summary>
+                        <p>
+                          Waiting deliveries will be canceled. Requests already
+                          in flight may still arrive. To finish queued work
+                          first, pause instead.
+                        </p>
+                        <button
+                          disabled={busy || offline}
+                          onClick={() =>
+                            void act(async () => {
+                              const receipt = await api<Receipt>(
+                                `${root}/endpoints/${ep.id}/retire`,
+                                "POST",
+                                {},
+                              );
+                              setRetirement({ id: ep.id, receipt });
+                              setManage("");
+                            })
+                          }
+                        >
+                          Retire endpoint permanently
+                        </button>
+                      </details>
+                    </div>
                   )}
                 </div>
               ))}
+              <RetirementReceipt
+                key={retirement?.id ?? "archive"}
+                root={root}
+                latest={retirement}
+                inspect={inspectEvent}
+              />
             </section>
           )}
           {view === "Failure Lab" && (

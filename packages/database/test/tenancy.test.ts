@@ -568,7 +568,7 @@ it("serves settled publishes and returns retry guidance for a busy organization"
 it("allows only one subscription into the final slot without exposing the limit to other tenants", async () => {
   const org = await newOrg(owner);
   await pool.query(
-    "INSERT INTO endpoints(organization_id,url,event_type) SELECT $1,'http://127.0.0.1:4000/webhooks','seed' FROM generate_series(1,15)",
+    "SELECT create_receiver($1,'http://127.0.0.1:4000/webhooks','seed') FROM generate_series(1,15)",
     [org],
   );
   const add = (user: string) =>
@@ -579,4 +579,56 @@ it("allows only one subscription into the final slot without exposing the limit 
   const results = await Promise.all([add(owner), add(owner)]);
   expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
   await add(outsider).expect(404);
+});
+
+it("bounds retained endpoints under concurrent creation and preserves retirement receipts at the cap", async () => {
+  const org = await newOrg(owner);
+  const root = `/v1/organizations/${org}`;
+  await pool.query(
+    "SELECT create_receiver($1,'http://127.0.0.1:4000/webhooks','archived') FROM generate_series(1,63)",
+    [org],
+  );
+  await pool.query(
+    `UPDATE endpoints SET enabled=false,retired_at=now(),retirement_receipt='{"canceled":[],"inFlight":[]}' WHERE organization_id=$1`,
+    [org],
+  );
+  const add = (actor: string) =>
+    client(actor)
+      .post(root + "/endpoints")
+      .set(header)
+      .send({ type: "last" });
+  const responses = await Promise.all([add(owner), add(owner)]);
+  expect(responses.map((r) => r.status).sort()).toEqual([201, 409]);
+  expect(responses.find((r) => r.status === 409)?.body.error).toBe(
+    "endpoint_inventory_limit",
+  );
+  await add(outsider).expect(404);
+  const ep = responses.find((r) => r.status === 201)!.body.id;
+  const event = await client(owner)
+    .post(root + "/events")
+    .set(header)
+    .set("Idempotency-Key", randomUUID())
+    .set("X-EventRelay-Expected-User", owner)
+    .send({ type: "last", data: {} })
+    .expect(202);
+  const path = `${root}/endpoints/${ep}`;
+  const { body: receipt } = await client(owner)
+    .post(path + "/retire")
+    .set(header)
+    .send({})
+    .expect(200);
+  expect(receipt).toEqual({
+    canceled: [{ id: expect.any(String), event: event.body.id }],
+    inFlight: [],
+  });
+  await add(owner).expect(409);
+  expect((await client(owner).get(path).expect(200)).body.receipt).toEqual(
+    receipt,
+  );
+  const other = await newOrg(outsider);
+  await client(outsider)
+    .post(`/v1/organizations/${other}/endpoints`)
+    .set(header)
+    .send({ type: "first" })
+    .expect(201);
 });

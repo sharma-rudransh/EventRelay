@@ -11,6 +11,26 @@ Use the [local setup](../README.md#run-locally) and open the dashboard at <http:
 
 Use synthetic payloads for a shared screen or recording. Members can inspect the full payload of events in their organization. The demo binds the API and database to loopback and keeps the receiver inside Compose. Public hosting would require a persistent PostgreSQL volume, an always-running worker, HTTPS and a review of sign-up and data visibility.
 
+## Pause or retire a receiver
+
+In **Endpoints**, an owner can use **Manage** to subscribe the same receiver to another event type. **Pause** stops new matches but lets queued deliveries and retries finish. **Retire this endpoint** is permanent: it cancels pending deliveries and scheduled retries and disables replay. A request already in flight can still reach the receiver.
+
+The retirement receipt lists the deliveries canceled and those in flight **at the instant of retirement**. Open a delivery's event to inspect its latest attempt. Organization members can recover the same receipt after refresh under **Endpoints → View retired endpoints**. Completed deliveries stay in event history. The worker still sends only to the controlled receiver.
+
+Each organization can keep up to 64 endpoint records in total, including paused and retired endpoints. The separate 16-subscription limit still applies to non-retired endpoints. At 64 records, creating another endpoint returns `409 endpoint_inventory_limit`. Retirement still works, but does not free an inventory slot or erase a receipt.
+
+## Upgrade and roll back migration 012
+
+Stop publishing and workers and back up PostgreSQL before upgrading. Migration 012 preserves each endpoint ID, including separate endpoints with the same URL. Each delivery pins its endpoint's destination revision; for legacy jobs the initial revision records the URL available at migration.
+
+Run `node scripts/rehearse-publisher-rollback.mjs --endpoints` to rehearse with disposable PostgreSQL 18 and Git revision `1a1b413`. The rehearsal starts with one paused and two active endpoints, a successful attempt, a retry and waiting deliveries. It compares fan-out before and after upgrade and restores the pre-upgrade dump into a separate empty database. It verifies the old publisher can recover the same event by key and still publish to exactly the two active endpoint IDs.
+
+**Before any new writes:** keep the API and workers stopped. Restore the pre-upgrade backup into a separate database and verify it with the previous application revision before switching services.
+
+**After writes resume:** stop the API and workers again and retain the current database. Do not start schema-011 workers against the old snapshot if any endpoint was retired after the backup or you cannot establish whether one was retired. Pausing that endpoint is insufficient: the old worker can claim its previously queued deliveries, including scheduled retries once they become due. The rehearsal demonstrates this by claiming a delivery listed as canceled in the newer receipt, without sending HTTP.
+
+Recover instead with a schema-012-compatible application and a database containing the retirements. Before restarting workers, compare the retired endpoints and their receipts with the stopped source. Verify that every canceled ID exists in terminal `canceled` state, that no retired endpoint has pending or retrying work, and that any remaining processing rows on retired endpoints have `stop_after_attempt` set. Reconcile in-flight attempts against receiver records, plus any events and effects newer than the recovery point. If the records are missing or disagree, keep workers stopped. The rehearsal restores a post-retirement backup and checks both the receipt and the surviving route.
+
 ## Rehearse a publisher rollback across migration 007
 
 Run `node scripts/rehearse-publisher-rollback.mjs` with Node 24, the project's dependencies, local Docker with the `postgres:18` image, and Git history containing `96a2a79` and `17e4f29`. The script loads the historical publisher and migration functions from those commits without switching branches. It creates a loopback-only container and restores into a second, empty database, leaving the source available for comparison. On normal exit it removes the container and its volumes. If the process is killed, remove only the disposable container whose ID it printed.

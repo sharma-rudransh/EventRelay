@@ -71,11 +71,14 @@ it("preserves terminal history on upgrade and dates active retry windows from en
       [organizationId],
     );
     const event = await saveEvent(connection, organizationId, "test", {});
-    const endpoint = await saveEndpoint(
-      connection,
-      organizationId,
-      "http://127.0.0.1:4000/webhooks",
-    );
+    const legacyEndpoint = async () =>
+      (
+        await connection.query(
+          "INSERT INTO endpoints(organization_id,url) VALUES($1,'http://127.0.0.1:4000/webhooks') RETURNING id",
+          [organizationId],
+        )
+      ).rows[0].id;
+    const endpoint = await legacyEndpoint();
     const delivery = await connection.query(
       "INSERT INTO deliveries (organization_id,event_id,endpoint_id,state,attempt_count) VALUES ($1,$2,$3,'failed',1) RETURNING id",
       [organizationId, event, endpoint],
@@ -109,11 +112,7 @@ it("preserves terminal history on upgrade and dates active retry windows from en
       [event],
     );
     const queueLegacy = async (replayed: boolean) => {
-      const ep = await saveEndpoint(
-        connection,
-        organizationId,
-        "http://127.0.0.1:4000/webhooks",
-      );
+      const ep = await legacyEndpoint();
       const {
         rows: [row],
       } = await connection.query(
@@ -157,6 +156,49 @@ it("preserves terminal history on upgrade and dates active retry windows from en
         )
       ).rows,
     ).toEqual(before.rows);
+    await connection.query(
+      "UPDATE endpoints SET event_type='test' WHERE id<>$1",
+      [endpoint],
+    );
+    await connection.query(
+      "UPDATE endpoints SET enabled=false WHERE id=(SELECT endpoint_id FROM deliveries WHERE id=$1)",
+      [replayed],
+    );
+    await connection.query("SAVEPOINT before_endpoint_migration");
+    await apply("012_endpoint_subscriptions.sql");
+    expect(
+      (
+        await connection.query(
+          "SELECT count(*)::int AS n FROM deliveries d JOIN destination_revisions r ON (d.organization_id,d.endpoint_id,d.destination_revision)=(r.organization_id,r.endpoint_id,r.revision)",
+        )
+      ).rows[0].n,
+    ).toBe(3);
+    expect(
+      (
+        await connection.query(
+          "SELECT enabled,count(*)::int AS n FROM subscriptions s JOIN endpoints e ON e.id=s.endpoint_id GROUP BY enabled ORDER BY enabled",
+        )
+      ).rows,
+    ).toEqual([
+      { enabled: false, n: 1 },
+      { enabled: true, n: 1 },
+    ]);
+    expect(
+      (
+        await connection.query(
+          "SELECT count(*)::int AS n FROM delivery_replays WHERE delivery_id=$1",
+          [replayed],
+        )
+      ).rows[0].n,
+    ).toBe(1);
+    await connection.query("ROLLBACK TO before_endpoint_migration");
+    expect(
+      (
+        await connection.query("SELECT id FROM deliveries WHERE id=ANY($1)", [
+          [pending, replayed, delivery.rows[0].id],
+        ])
+      ).rowCount,
+    ).toBe(3);
   } finally {
     await connection.query("ROLLBACK");
     connection.release();

@@ -29,9 +29,12 @@ export interface Claim {
   data: Record<string, unknown>;
 }
 
-export async function claimDelivery(db: Pool) {
+export async function claimDelivery(db: Pick<Pool, "query">) {
   const result = await db.query<
-    Claim & { state: "processing" | "dead_letter"; lease_remaining_ms: number }
+    Claim & {
+      state: "processing" | "dead_letter" | "canceled";
+      lease_remaining_ms: number;
+    }
   >(
     `WITH candidate AS (
        SELECT id, attempt_count AS previous_number,
@@ -40,11 +43,11 @@ export async function claimDelivery(db: Pool) {
        ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      ), claimed AS (
        UPDATE deliveries d
-        SET state = CASE WHEN c.expired THEN 'dead_letter' ELSE 'processing' END,
+        SET state = CASE WHEN d.stop_after_attempt THEN 'canceled' WHEN c.expired THEN 'dead_letter' ELSE 'processing' END,
           available_at = clock_timestamp() + $1 * interval '1 millisecond',
           -- Even if the whole cycle elapsed before its first claim, record
           -- that abandoned claim so an owner can replay this distinct cycle.
-          attempt_count = CASE WHEN c.expired AND c.previous_number > d.cycle_start
+          attempt_count = CASE WHEN d.stop_after_attempt OR (c.expired AND c.previous_number > d.cycle_start)
             THEN c.previous_number ELSE c.previous_number + 1 END
        FROM candidate c WHERE d.id = c.id RETURNING d.*, c.previous_number
      ), abandoned AS (
@@ -59,12 +62,13 @@ export async function claimDelivery(db: Pool) {
       ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt,
           greatest(0, extract(epoch FROM c.available_at - clock_timestamp()) * 1000)::int AS lease_remaining_ms,
           ep.url, e.type, e.data, e.lab_scenario
-         FROM claimed c JOIN events e ON e.id = c.event_id JOIN endpoints ep ON ep.id = c.endpoint_id`,
+         FROM claimed c JOIN events e ON e.id = c.event_id JOIN destination_revisions ep
+         ON (ep.organization_id,ep.endpoint_id,ep.revision)=(c.organization_id,c.endpoint_id,c.destination_revision)`,
     [deliveryLeaseMs],
   );
   const row = result.rows.at(0);
   // null means we retired expired work; undefined means no work was due.
-  return row?.state === "dead_letter" ? null : row;
+  return row && row.state !== "processing" ? null : row;
 }
 
 export async function finishDelivery(
@@ -97,7 +101,7 @@ export async function finishDelivery(
     : 0;
   const result = await db.query(
     `WITH owned AS MATERIALIZED (
-       SELECT id, available_at, retry_until FROM deliveries
+       SELECT id, available_at, retry_until, stop_after_attempt FROM deliveries
        WHERE id = $1 AND state = 'processing' AND attempt_count = $2 FOR UPDATE
      ), schedule AS MATERIALIZED (
        SELECT owned.*, least(
@@ -107,7 +111,8 @@ export async function finishDelivery(
        FROM owned
      ), finished AS (
        -- Check the live deadline after acquiring ownership of the row lock.
-       UPDATE deliveries d SET state = CASE WHEN $3 = 'retry_wait' AND s.due >= s.retry_until
+       UPDATE deliveries d SET state = CASE WHEN $3='retry_wait' AND s.stop_after_attempt THEN 'canceled'
+         WHEN $3 = 'retry_wait' AND s.due >= s.retry_until
          THEN 'dead_letter' ELSE $3 END, available_at = least(s.due,s.retry_until)
        FROM schedule s WHERE d.id = s.id AND s.available_at > clock_timestamp()
        RETURNING d.id
@@ -141,20 +146,21 @@ export async function replayDelivery(
       state: string;
       attempt_count: number;
       already_replayed: boolean;
+      retired_at: Date | null;
     }>(
       `WITH owned AS MATERIALIZED (
-       SELECT d.id, d.state, d.attempt_count FROM deliveries d JOIN memberships m ON m.organization_id = d.organization_id
+       SELECT d.id, d.state, d.attempt_count, ep.retired_at FROM deliveries d JOIN endpoints ep ON ep.id=d.endpoint_id JOIN memberships m ON m.organization_id = d.organization_id
        WHERE d.id = $1 AND d.organization_id = $2 AND m.user_id = $3 AND m.role = 'owner'
        FOR UPDATE OF d
      ), replayed AS (
        UPDATE deliveries d SET state = 'pending', available_at = clock_timestamp(), retry_until = DEFAULT, cycle_start = d.attempt_count
-        FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter'
+        FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter' AND owned.retired_at IS NULL
           AND owned.attempt_count = $5 AND $4::boolean
        RETURNING d.id, d.attempt_count
      ), audited AS (
        INSERT INTO delivery_replays (delivery_id, after_attempt, requested_by)
        SELECT id, attempt_count, $3 FROM replayed
-      ) SELECT state, attempt_count, EXISTS (
+      ) SELECT state, attempt_count, retired_at, EXISTS (
           SELECT 1 FROM delivery_replays r WHERE r.delivery_id = owned.id AND r.after_attempt = $5
         ) AS already_replayed FROM owned`,
       [id, org, user, canQueue, afterAttempt],
@@ -162,6 +168,7 @@ export async function replayDelivery(
     const delivery = result.rows.at(0);
     if (!delivery) return 404;
     if (delivery.already_replayed) return 200;
+    if (delivery.retired_at) return 409;
     if (
       delivery.state !== "dead_letter" ||
       delivery.attempt_count !== afterAttempt

@@ -142,10 +142,7 @@ try {
     "INSERT INTO organizations(id,name) VALUES ($1,'worker drain')",
     [org],
   );
-  await db.query(
-    "INSERT INTO endpoints(organization_id,url,event_type) VALUES ($1,$2,'test')",
-    [org, mockEndpoint],
-  );
+  await db.query("SELECT create_receiver($1,$2,'test')", [org, mockEndpoint]);
   await checkDrain(false);
   await checkDrain(true);
 } finally {

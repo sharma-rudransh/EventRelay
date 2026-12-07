@@ -3,6 +3,8 @@ import type { Delivery, LabScenario } from "./client";
 // Judge the original run. Attempt numbers survive replays; the inspector
 // returns only the latest six and can receive rows in descending order.
 export function labResult(scenario: LabScenario, d: Delivery): string {
+  if (d.state === "canceled")
+    return "Canceled: the endpoint was retired. No further attempts will be made.";
   const temporary = scenario === "retry_once";
   const expected = temporary ? 503 : 410;
   const first = d.attempts.find((a) => a.number === 1);

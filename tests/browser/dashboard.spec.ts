@@ -97,6 +97,35 @@ async function checkStaleTab(
   ).toEqual(lastSnapshot.events.map((e: { id: string }) => e.id));
 }
 
+async function retireAfterDrain(page: Page) {
+  const endpoints = page.getByRole("button", {
+    name: "Endpoints",
+    exact: true,
+  });
+  await endpoints.click();
+  await page
+    .getByRole("button", { name: "Manage endpoint lab.reject" })
+    .click();
+  await page.getByLabel("Additional event type").fill("order.paid");
+  await page.getByRole("button", { name: "Subscribe", exact: true }).click();
+  await expect(
+    page.getByText("lab.reject, order.paid", { exact: true }),
+  ).toBeVisible();
+  await page.getByText("Retire this endpoint", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "Retire endpoint permanently" })
+    .click();
+  const summary = page.getByText("0 canceled · 0 in flight at retirement", {
+    exact: true,
+  });
+  await expect(summary).toBeVisible();
+  await page.reload();
+  await endpoints.click();
+  await page.getByRole("button", { name: "View retired endpoints" }).click();
+  await page.getByRole("button", { name: /lab.reject, order.paid/ }).click();
+  await expect(summary).toBeVisible();
+}
+
 test("ordinary publishes cannot select lab behavior, and pausing a subscription preserves earlier deliveries", async ({
   page,
 }) => {
@@ -228,6 +257,7 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   await expect(page.getByText("HTTP 200", { exact: true })).toBeVisible();
   const { events } = await (await request.get(`${path}/dashboard`)).json();
   expect(events).toHaveLength(3);
+  await retireAfterDrain(page);
 });
 test("signed receiver fails, retries successfully, then the console catches up after a disconnect", async ({
   page,
