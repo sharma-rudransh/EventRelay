@@ -61,3 +61,5 @@ jobs:
         run: npm run check:release -- 9
       - name: Verify interrupted demo removes its project
         run: node scripts/check-demo-interrupt.mjs
+      - name: Recover a demo whose terminal disappeared during startup
+        run: node scripts/check-demo-parent-loss.mjs
