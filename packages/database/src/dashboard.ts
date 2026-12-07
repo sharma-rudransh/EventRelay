@@ -46,8 +46,10 @@ export async function dashboard(
     )
     SELECT
       COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY created_at DESC,id DESC) FROM activity a),'[]') AS events,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',types[1],'types',types,'enabled',enabled) ORDER BY created_at,id)
-        FROM endpoints e CROSS JOIN LATERAL (SELECT array_agg(s.event_type ORDER BY s.event_type) AS types FROM subscriptions s
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',types[1],'types',types,'enabled',enabled)
+        || CASE WHEN r.verified_challenge IS NOT NULL THEN '{"verifiedDestination":true}'::jsonb ELSE '{}'::jsonb END ORDER BY created_at,id)
+        FROM endpoints e JOIN destination_revisions r ON (r.organization_id,r.endpoint_id,r.revision)=(e.organization_id,e.id,e.current_revision)
+        CROSS JOIN LATERAL (SELECT array_agg(s.event_type ORDER BY s.event_type) AS types FROM subscriptions s
           WHERE s.organization_id=e.organization_id AND s.endpoint_id=e.id) sub
         WHERE e.organization_id=member.org AND e.retired_at IS NULL AND types IS NOT NULL),'[]') AS endpoints,
       (SELECT jsonb_build_object('id',i.id,'type',i.type,'data',i.data,'lab_scenario',i.lab_scenario,'deliveries',COALESCE((

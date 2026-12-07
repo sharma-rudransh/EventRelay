@@ -29,17 +29,28 @@ export interface Claim {
   data: Record<string, unknown>;
 }
 
-export async function claimDelivery(db: Pick<Pool, "query">) {
+export async function claimDelivery(
+  db: Pick<Pool, "query">,
+  verifiedOnly = false,
+) {
   const result = await db.query<
     Claim & {
       state: "processing" | "dead_letter" | "canceled";
       lease_remaining_ms: number;
+      verified_destination: boolean;
     }
   >(
     `WITH candidate AS (
        SELECT id, attempt_count AS previous_number,
          retry_until <= clock_timestamp() AS expired
        FROM deliveries WHERE state IN ('pending','processing','retry_wait') AND available_at <= now()
+       ${
+         verifiedOnly
+           ? `AND EXISTS (SELECT 1 FROM destination_revisions r
+         WHERE (r.organization_id,r.endpoint_id,r.revision)=(deliveries.organization_id,deliveries.endpoint_id,deliveries.destination_revision)
+         AND r.verified_challenge IS NOT NULL)`
+           : ""
+       }
        ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      ), claimed AS (
        UPDATE deliveries d
@@ -61,7 +72,7 @@ export async function claimDelivery(db: Pick<Pool, "query">) {
         FROM claimed WHERE attempt_count > previous_number
       ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt,
           greatest(0, extract(epoch FROM c.available_at - clock_timestamp()) * 1000)::int AS lease_remaining_ms,
-          ep.url, e.type, e.data, e.lab_scenario
+           ep.url, ep.verified_challenge IS NOT NULL AS verified_destination, e.type, e.data, e.lab_scenario
          FROM claimed c JOIN events e ON e.id = c.event_id JOIN destination_revisions ep
          ON (ep.organization_id,ep.endpoint_id,ep.revision)=(c.organization_id,c.endpoint_id,c.destination_revision)`,
     [deliveryLeaseMs],
@@ -69,6 +80,36 @@ export async function claimDelivery(db: Pick<Pool, "query">) {
   const row = result.rows.at(0);
   // null means we retired expired work; undefined means no work was due.
   return row && row.state !== "processing" ? null : row;
+}
+
+// Bind the signing decision to this still-owned attempt, after DNS policy
+// passes. No key is kept in a claim, retry job or worker-wide cache.
+export async function attemptSigningKey(db: Pool, claim: Claim) {
+  return (
+    await db.query<{
+      org: string;
+      endpoint: string;
+      revision: number;
+      master_id: string;
+      sealed: Buffer;
+    }>(
+      `
+    WITH eligible AS MATERIALIZED (
+      SELECT d.organization_id AS org,d.endpoint_id AS endpoint,k.revision,k.master_id,k.sealed
+      FROM deliveries d JOIN destination_revisions r ON
+        (r.organization_id,r.endpoint_id,r.revision)=(d.organization_id,d.endpoint_id,d.destination_revision)
+      JOIN endpoints e ON e.organization_id=d.organization_id AND e.id=d.endpoint_id
+      JOIN endpoint_signing_keys k ON k.organization_id=e.organization_id AND k.endpoint_id=e.id
+      WHERE d.id=$1 AND d.state='processing' AND d.attempt_count=$2 AND NOT d.stop_after_attempt
+        AND d.available_at>clock_timestamp() AND r.verified_challenge IS NOT NULL AND r.url=$3
+        AND e.retired_at IS NULL AND k.sealed IS NOT NULL
+    ), bound AS (
+      UPDATE delivery_attempts a SET signing_revision=k.revision FROM eligible k
+      WHERE a.delivery_id=$1 AND a.number=$2 AND a.outcome IS NULL AND a.signing_revision IS NULL RETURNING a.number
+    ) SELECT k.* FROM eligible k,bound`,
+      [claim.id, claim.attempt_count, claim.url],
+    )
+  ).rows[0];
 }
 
 export async function finishDelivery(

@@ -1,5 +1,5 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import type { Router } from "express";
+import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
+import type { Router, Response } from "express";
 import type { Pool } from "pg";
 import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
 import {
@@ -11,19 +11,34 @@ import {
 import {
   receiverURL,
   readReceiverProof,
+  postReceiver,
+  receiverHosts,
+  deliveryHosts,
+  ReceiverPolicyDenied,
 } from "../../../packages/webhooks/receiver-https.ts";
+import {
+  activationStep,
+  activationKey,
+} from "../../../packages/database/src/receiver-activation.ts";
+import {
+  masterKeys,
+  signEndpointBody,
+  SigningKeyUnavailable,
+} from "../../../packages/webhooks/endpoint-keys.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 class ProbeCapacityFull extends Error {}
+class ActivationChanged extends Error {}
 export function mountReceiverVerification(router: Router, db: Pool) {
-  const hosts = new Set(
-    (process.env.EVENTRELAY_RECEIVER_HOSTS ?? "")
-      .split(",")
-      .map((h) => h.trim().toLowerCase())
-      .filter(Boolean),
-  );
+  const hosts = receiverHosts();
+  const allowedPosts = deliveryHosts();
+  const ring = masterKeys(process.env.EVENTRELAY_ENDPOINT_MASTER_KEYS);
   const base = "/organizations/:org/endpoints/:endpoint/verification";
   let active = 0;
+  const takeSlot = () => {
+    if (active >= 4) throw new ProbeCapacityFull();
+    active++;
+  };
   router.param("endpoint", (_req, res, next, id) => {
     if (uuid.test(id)) next();
     else res.status(404).json({ error: "not_found" });
@@ -62,8 +77,7 @@ export function mountReceiverVerification(router: Router, db: Pool) {
     let acquired = false;
     try {
       const candidate = await reserveProof(db, scope, scope.id, () => {
-        if (active >= 4) throw new ProbeCapacityFull();
-        active++;
+        takeSlot();
         acquired = true;
       });
       if (!candidate) {
@@ -116,4 +130,108 @@ export function mountReceiverVerification(router: Router, db: Pool) {
       });
     }
   });
+  router.post(`${base}/:id/activate`, async (req, res) => {
+    const { destinationRevision, signingRevision } = req.body ?? {};
+    if (!uuid.test(req.params.id)) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    if (
+      ![destinationRevision, signingRevision].every(
+        (n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647,
+      ) ||
+      Object.keys(req.body).length !== 2
+    ) {
+      res.status(400).json({ error: "invalid_activation" });
+      return;
+    }
+    const scope = {
+      ...req.params,
+      destinationRevision,
+      signingRevision,
+      owner: res.locals.userId,
+    };
+    let acquired = false;
+    try {
+      const candidate = await activationStep(db, scope, (url) => {
+        if (!receiverURL(url, allowedPosts)) throw new ReceiverPolicyDenied();
+        takeSlot();
+        acquired = true;
+      });
+      if (candidate.kind !== "test") {
+        activationResponse(res, candidate);
+        return;
+      }
+      const body = Buffer.from(
+        '{"type":"eventrelay.activation.test","data":{}}',
+      );
+      let status: number;
+      try {
+        ({ status } = await postReceiver(
+          candidate.url,
+          allowedPosts,
+          body,
+          async () => {
+            const current = await activationKey(db, scope);
+            if (!current || current.url !== candidate.url)
+              throw new ActivationChanged();
+            return signEndpointBody(
+              current,
+              ring,
+              randomUUID(),
+              randomUUID(),
+              body,
+            );
+          },
+        ));
+      } catch (e) {
+        if (e instanceof ActivationChanged) {
+          res.status(409).json({ error: "activation_changed" });
+          return;
+        }
+        if (e instanceof SigningKeyUnavailable) {
+          res.status(503).json({ error: "signing_key_unavailable" });
+          return;
+        }
+        status = 0;
+      }
+      if (status < 200 || status >= 300) {
+        res.status(422).json({ error: "receiver_test_failed" });
+        return;
+      }
+      activationResponse(res, await activationStep(db, scope));
+    } catch (e) {
+      if (e instanceof ReceiverPolicyDenied) {
+        res.status(409).json({ error: "receiver_delivery_disabled" });
+        return;
+      }
+      if (!(e instanceof ProbeCapacityFull)) throw e;
+      res
+        .set("Retry-After", "4")
+        .status(429)
+        .json({ error: "verification_busy" });
+    } finally {
+      if (acquired) active--;
+    }
+  });
+}
+
+function activationResponse(
+  res: Response,
+  r: Awaited<ReturnType<typeof activationStep>>,
+) {
+  if (r.kind === "active") res.json({ destinationRevision: r.revision });
+  else if (r.kind === "absent") res.status(404).json({ error: "not_found" });
+  else if (r.kind === "cooldown")
+    res
+      .set("Retry-After", "60")
+      .status(429)
+      .json({ error: "activation_cooldown" });
+  else
+    res.status(409).json({
+      error:
+        r.kind === "limit"
+          ? "destination_revision_limit"
+          : "activation_changed",
+    });
 }

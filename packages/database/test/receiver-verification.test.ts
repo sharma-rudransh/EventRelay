@@ -320,6 +320,7 @@ it("reads status through tenant contention and distinguishes refusal before and 
   const ep = await endpoint("contention");
   expect((await owner.get(ep.path).expect(200)).body).toEqual({
     candidate: null,
+    activeDestination: { revision: 1, url: null, challengeId: null },
   });
   const { body: c } = await ep.issue("held").expect(201);
   const holder = await db.connect();

@@ -192,6 +192,7 @@ try {
       "013_receiver_proofs.sql",
       "014_endpoint_signing_keys.sql",
       "015_endpoint_key_rotations.sql",
+      "016_verified_delivery.sql",
     ]);
     const fanout = async (db, id) =>
       (
@@ -221,7 +222,11 @@ try {
       assert.deepEqual(legacy, row);
     }
     assert.deepEqual(
-      (await snapshot(source)).delivery_attempts,
+      (await snapshot(source)).delivery_attempts.map(({ row }) => {
+        const { signing_revision, ...legacy } = row;
+        assert.equal(signing_revision, null);
+        return { row: legacy };
+      }),
       before.delivery_attempts,
     );
     pg("createdb", "restored");

@@ -1,10 +1,10 @@
 # Verify a proposed HTTPS receiver
 
-An organization owner can prove control of the exact URL they want to use. This is a setup check: a verified candidate does **not** change active subscriptions, queued deliveries, signing keys, or the worker's destination. The dashboard continues to use the controlled receiver.
+An organization owner can prove control of the exact URL they want to use. Verification alone does **not** change routing. Owners can then test and activate that URL for future publishes.
 
 ## Prepare
 
-1. Configure `EVENTRELAY_RECEIVER_HOSTS` on the API with a comma-separated list of exact DNS names controlled or approved by the installation operator, then recreate the API service. Empty (the default) allows no hosts. Use a name specific to the receiver, not a shared hosting platform or proxy. Allow outbound connections only to intended public networks in the deployment's network policy.
+1. Configure `EVENTRELAY_RECEIVER_HOSTS` on the API and workers with the same comma-separated list of exact DNS names controlled or approved by the installation operator, then recreate the services. Empty (the default) allows no hosts. Use a name specific to the receiver, not a shared hosting platform or proxy. Allow outbound connections only to intended public networks in the deployment's network policy.
 2. Use an HTTPS URL on port 443, with a certificate trusted by Node. Use a plain path such as `/hooks/orders`; queries, fragments, credentials, encoded paths, IP literals, and IPv6-only receivers are not supported. The receiver must be able to serve a temporary GET response at that path.
 3. Sign into the dashboard as owner and choose a non-retired endpoint in your organization. In the examples below, `base` is `/v1/organizations/<organization-id>/endpoints/<endpoint-id>/verification`. The calls use the existing same-origin session and mutation header; publishing keys cannot manage receivers.
 
@@ -53,4 +53,27 @@ Issuing a new candidate replaces the old one, even for the same URL. An older ch
 
 For an `attempted` check with a lost response, wait for that candidate to become `verified` or `expired` before replacing it. This preserves a result that might still be in flight.
 
-Next: [Stage an endpoint signing key](endpoint-signing.md).
+## Activate for future events
+
+For each host that may receive event payloads, the operator must also add its exact DNS name to `EVENTRELAY_DELIVERY_HOSTS` on the API and workers and restart them. This list is empty by default. Upgrading with only a verification allowlist still sends no external POSTs. Both lists apply to activation tests, delivery, retries and replay.
+
+Install the [endpoint signing key](endpoint-signing.md) in your receiver first. Handle the reserved `eventrelay.activation.test` request by verifying the signature against the raw body and returning a 2xx without applying a business effect. EventRelay checks the HTTP result; the receiver is responsible for actually verifying the signature.
+
+From the same owner session, before the verified challenge's ten-minute expiry:
+
+```js
+const status = await (await fetch(base)).json();
+const signing = await (
+  await fetch(base.replace(/\/verification$/, "/signing-key"))
+).json();
+await post(`${base}/${status.candidate.id}/activate`, {
+  destinationRevision: status.activeDestination.revision,
+  signingRevision: signing.revision,
+});
+```
+
+The API sends a fixed signed JSON test to the verified URL, then checks the owner, challenge, current key and destination again. Only a successful cutover changes routing. New matching events use the new revision; a paused endpoint stays paused. Old deliveries, automatic retries and owner replays keep their original URL. The worker rechecks the configured hosts, DNS, TLS and endpoint key for each new HTTPS attempt. It never falls back to the demo secret or demo URL.
+
+If the response is lost, GET `base`: `activeDestination.challengeId` identifies the activated proof and `url` shows the live URL (`null` for the controlled receiver). Repeating the original successful activation returns the same revision without another test while it is current. A `409` means refresh metadata before acting; a failed test (`422`) leaves routing unchanged. Honor `Retry-After` on `429`; one signed test per endpoint per minute, four concurrent setup requests per API process. Up to 64 HTTPS cutovers are retained per endpoint. Create a new endpoint once the limit is reached.
+
+Use `GET /v1/events/{id}/deliveries` to inspect the HTTP result and the selected `signingRevision` when present. A revoked or unreadable key, or disallowed destination, produces a failed attempt without forwarding the payload. Fix configuration and replay the dead letter; retryable network and HTTP failures use the normal bounded retry policy.

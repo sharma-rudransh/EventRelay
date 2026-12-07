@@ -209,9 +209,10 @@ export function Workspace({
   const eps = data?.endpoints ?? [],
     events = data?.events ?? [],
     enabled = eps.filter((e) => e.enabled);
-  const target = enabled.some((e) => e.id === endpoint)
+  const labEndpoints = enabled.filter((e) => !e.verifiedDestination);
+  const target = labEndpoints.some((e) => e.id === endpoint)
     ? endpoint
-    : (enabled[0]?.id ?? "");
+    : (labEndpoints[0]?.id ?? "");
   async function run() {
     await act(async () => {
       if (
@@ -563,10 +564,10 @@ export function Workspace({
                       <button
                         className="primary"
                         onClick={() =>
-                          go(enabled.length ? "Failure Lab" : "Endpoints")
+                          go(labEndpoints.length ? "Failure Lab" : "Endpoints")
                         }
                       >
-                        {enabled.length
+                        {labEndpoints.length
                           ? "Try a lab event"
                           : "Manage endpoints"}{" "}
                         <ChevronRight size={16} />
@@ -802,7 +803,12 @@ export function Workspace({
                     <Webhook />
                     <span>
                       <strong>{(ep.types ?? [ep.type]).join(", ")}</strong>
-                      <small>Controlled receiver · {shortId(ep.id)}</small>
+                      <small>
+                        {ep.verifiedDestination
+                          ? "Verified HTTPS receiver"
+                          : "Controlled receiver"}{" "}
+                        · {shortId(ep.id)}
+                      </small>
                     </span>
                     <Badge state={ep.enabled ? "enabled" : "paused"} />
                     {owner && (
@@ -937,10 +943,10 @@ export function Workspace({
                       value={target}
                       onChange={(e) => setEndpoint(e.target.value)}
                     >
-                      {!enabled.length && (
-                        <option value="">No active endpoints</option>
+                      {!labEndpoints.length && (
+                        <option value="">No active controlled endpoints</option>
                       )}
-                      {enabled.map((e) => (
+                      {labEndpoints.map((e) => (
                         <option key={e.id} value={e.id}>
                           {e.type} · {shortId(e.id)}
                         </option>
@@ -949,7 +955,7 @@ export function Workspace({
                   </label>
                   {!owner ? (
                     <p>Only organization owners can run scenarios.</p>
-                  ) : !enabled.length ? (
+                  ) : !labEndpoints.length ? (
                     <button onClick={() => go("Endpoints")}>
                       Manage endpoints
                     </button>

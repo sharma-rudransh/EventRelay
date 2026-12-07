@@ -4,7 +4,7 @@ Owners can stage a key and check their receiver's signature verifier locally. No
 
 ## Operator setup
 
-Set `EVENTRELAY_ENDPOINT_MASTER_KEYS` for the API to `key-id:64-hex-digits`. Generate an independent 32-byte random value (for example, locally with `node -p "require('node:crypto').randomBytes(32).toString('hex')"`). Keep it outside the database and source control, back it up separately, and recreate the API after changing it. Never use the demo signing key here.
+Set `EVENTRELAY_ENDPOINT_MASTER_KEYS` for the API and workers to `key-id:64-hex-digits`. Generate an independent 32-byte random value (for example, locally with `node -p "require('node:crypto').randomBytes(32).toString('hex')"`). Keep it outside the database and source control and back it up separately. Install a new wrapping key on every worker before allowing the API to wrap with it. Never use the demo signing key here.
 
 To change wrapping keys, prepend a new `id:value` to the comma-separated list, keeping the old pair. The first entry wraps new endpoint keys; older entries can open existing ones. IDs must be distinct, 1–32 letters, digits, underscores or hyphens; at most eight pairs. Do not reuse an ID for a different value. Keep old pairs for as long as current rows or retained backups need them. If a key becomes unreadable, an owner can replace it with a new staged key under a valid configuration or revoke it. An unavailable wrapping key is never replaced by a shared default.
 
@@ -35,4 +35,4 @@ A preparation expires after **15 minutes**. After that deadline it cannot sign a
 - **Lost promotion response:** GET the current revision and verify a fresh normal sample against the secret you installed. If the same ID is still prepared at the original revision, retry that promotion. A higher revision alone does not identify which key won.
 - **Emergency:** `revoke` clears both envelopes immediately for future signing; `issue` replaces the current key immediately and discards any candidate. Remove revoked secrets from your receiver, too. EventRelay cannot recall samples already signed.
 
-This flow rotates setup keys only. It makes no outbound request and does not change which URL receives queued deliveries.
+Rotation itself makes no outbound request. On an activated receiver the new current key signs subsequent attempts, including retries and replays pinned to an older URL. Install the new verifier key on every URL still serving those deliveries. A request already signed may arrive after promotion or revocation; for a planned rotation, allow the old verifier key briefly for in-flight requests. For an emergency, remove trust in the compromised key immediately.

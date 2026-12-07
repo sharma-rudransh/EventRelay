@@ -44,6 +44,7 @@ services:
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:3000}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
       EVENTRELAY_RECEIVER_HOSTS: ${EVENTRELAY_RECEIVER_HOSTS:-}
+      EVENTRELAY_DELIVERY_HOSTS: ${EVENTRELAY_DELIVERY_HOSTS:-}
       EVENTRELAY_ENDPOINT_MASTER_KEYS: ${EVENTRELAY_ENDPOINT_MASTER_KEYS:-}
       EVENTRELAY_ALLOW_SIGNUP: ${EVENTRELAY_ALLOW_SIGNUP:-false}
     ports: ["127.0.0.1:${API_PORT:-3000}:3000"]
@@ -91,6 +92,9 @@ services:
       <<: *db-env
       EVENTRELAY_COMPOSE: "1"
       WEBHOOK_SIGNING_KEY: ${WEBHOOK_SIGNING_KEY:-}
+      EVENTRELAY_RECEIVER_HOSTS: ${EVENTRELAY_RECEIVER_HOSTS:-}
+      EVENTRELAY_DELIVERY_HOSTS: ${EVENTRELAY_DELIVERY_HOSTS:-}
+      EVENTRELAY_ENDPOINT_MASTER_KEYS: ${EVENTRELAY_ENDPOINT_MASTER_KEYS:-}
     healthcheck: &poll-health
       test:
         [
@@ -104,7 +108,7 @@ services:
       retries: 2
     depends_on:
       migrate: { condition: service_completed_successfully }
-      receiver: { condition: service_healthy }
+      receiver: { condition: service_started }
   provision-monitor:
     <<: *app
     command: ["node", "packages/database/src/provision-monitor-cli.ts"]

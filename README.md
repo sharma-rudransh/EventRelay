@@ -1,6 +1,6 @@
 # EventRelay
 
-EventRelay is a webhook delivery platform in development. Its API accepts tenant-scoped events into PostgreSQL. A worker delivers matching events to the controlled mock receiver and records each attempt.
+EventRelay is a webhook delivery platform in development. Its API accepts tenant-scoped events into PostgreSQL. A worker delivers matching events to the controlled demo receiver or an explicitly activated HTTPS receiver and records each attempt.
 
 **Try one delivery:** With Node 24.20+ (24.x) and Docker Compose running, run `npm run demo` (`npm.cmd run demo` in Windows PowerShell). From a fresh checkout, this starts an isolated stack, publishes an `order.created` event, prints the receiver's recorded HTTP 200 and removes the demo data. No `.env` or host `npm ci` is needed. See the [developer quickstart](docs/quickstart.md) for the curl and Node publishers and a runnable receiver.
 
@@ -39,7 +39,7 @@ If migration fails with `canceling statement due to lock timeout` (`55P03`), the
 
 The [OpenAPI contract](docs/openapi.yaml) describes the public API and the session calls used by the dashboard. Run `npm run check:openapi` to validate it locally.
 
-Owners can [verify a proposed HTTPS receiver](docs/receiver-verification.md) on an operator-approved host. Verification sends no event data and does not switch the worker away from the controlled receiver.
+Owners can [verify and activate an HTTPS receiver](docs/receiver-verification.md#activate-for-future-events) on an operator-approved host. A fixed signed test must succeed before activation. Later publishes use the new URL; already accepted deliveries keep their original URL through retry and replay.
 
 **Troubleshoot an API 500:** Take the `X-Request-ID` response header and find the matching `requestId` in `docker compose logs api`. The `api_request_error` JSON record contains the HTTP method, the configured route pattern (not the requested URL), and a safe error code. For example, `db_missing_relation` means PostgreSQL could not find a required table. Unknown causes use `internal_error`. The response body stays `{"error":"internal_error"}`. This is error logging, not an access log: ordinary client errors, rate limits, and an unavailable readiness probe do not create these records.
 
@@ -107,7 +107,7 @@ Compose keeps this file on the `receiver-data` volume across receiver replacemen
 
 Each attempt carries `X-EventRelay-Timestamp` (Unix seconds), `X-EventRelay-Delivery-Id`, `X-EventRelay-Event-Id`, and `X-EventRelay-Signature`. To verify, hex-decode the 32-byte secret and compute HMAC-SHA256 over the UTF-8 prefix `v1.<timestamp>.<delivery-id>.<event-id>.` followed by the exact uncompressed request body bytes. The signature is `v1=` followed by the lowercase hex digest. The receiver checks the digest before parsing JSON and allows five minutes of clock skew in either direction. A valid request can be repeated within that window; use the stable delivery ID to deduplicate effects. This installation key is for the single controlled receiver, not for distribution to tenants. Subscriptions cannot specify a URL and the worker does not follow redirects.
 
-**Signing readiness and key changes.** On startup the worker sends a signed probe to `POST /ready/signing` before it claims any delivery. Unlike `/health`, the probe checks the actual key and timestamp. If it fails, the worker backs off and retries without spending delivery attempts. If a running receiver changes keys, one in-flight request per worker can still receive `401` and become a dead letter; that worker then pauses claims until the probe succeeds again.
+**Signing readiness and key changes.** The worker probes `POST /ready/signing` only on the controlled receiver before claiming its deliveries. If the probe fails, controlled deliveries wait without spending attempts; configured verified HTTPS deliveries can still progress. A controlled `401` triggers another readiness check. An external `401` affects that delivery only. Each verified HTTPS attempt selects its endpoint's current key after DNS validation; see [key rotation](docs/endpoint-signing.md#rotate-without-replacing-a-working-key-during-setup).
 
 For upgrades, rotation or rollback, stop **all** workers first, deploy the receiver and matching worker version and key together, then restart workers. Older workers cannot perform this check. If a delivery already failed with `401`, confirm a signed delivery succeeds after recovery, then have its organization owner replay it; wait for queue capacity if replay returns `429`. Changing the key alone does not replay dead letters.
 

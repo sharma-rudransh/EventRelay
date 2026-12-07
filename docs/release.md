@@ -15,11 +15,13 @@ Use synthetic payloads for a shared screen or recording. Members can inspect the
 
 In **Endpoints**, an owner can use **Manage** to subscribe the same receiver to another event type. **Pause** stops new matches but lets queued deliveries and retries finish. **Retire this endpoint** is permanent: it cancels pending deliveries and scheduled retries and disables replay. A request already in flight can still reach the receiver.
 
-The retirement receipt lists the deliveries canceled and those in flight **at the instant of retirement**. Open a delivery's event to inspect its latest attempt. Organization members can recover the same receipt after refresh under **Endpoints → View retired endpoints**. Completed deliveries stay in event history. The worker still sends only to the controlled receiver.
+The retirement receipt lists the deliveries canceled and those in flight **at the instant of retirement**. Open a delivery's event to inspect its latest attempt. Organization members can recover the same receipt after refresh under **Endpoints → View retired endpoints**. Completed deliveries stay in event history.
 
 Each organization can keep up to 64 endpoint records in total, including paused and retired endpoints. The separate 16-subscription limit still applies to non-retired endpoints. At 64 records, creating another endpoint returns `409 endpoint_inventory_limit`. Retirement still works, but does not free an inventory slot or erase a receipt.
 
 ## Upgrade and roll back migration 012
+
+For deployments with verified HTTPS delivery (migration 016), stop the API and all workers before changing versions. Do not run an older worker against activated revisions: it will treat their URLs as blocked. Keep workers stopped on restore until destination revisions, tenant subscriptions, retirements, current signing keys, pending jobs and receiver receipts are reconciled with the stopped source. A backup may restore authority that was subsequently revoked. Keep the versioned wrapping keys separately. The historical drill below verifies legacy migration and retirement behavior, not a full external receiver disaster-recovery exercise.
 
 Stop publishing and workers and back up PostgreSQL before upgrading. Migration 012 preserves each endpoint ID, including separate endpoints with the same URL. Each delivery pins its endpoint's destination revision; for legacy jobs the initial revision records the URL available at migration.
 

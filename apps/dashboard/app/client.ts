@@ -27,7 +27,13 @@ export type Delivery = {
 export type LabScenario = "retry_once" | "reject";
 export type Snapshot = {
   events: EventRow[];
-  endpoints: { id: string; type: string; types?: string[]; enabled: boolean }[];
+  endpoints: {
+    id: string;
+    type: string;
+    types?: string[];
+    enabled: boolean;
+    verifiedDestination?: boolean;
+  }[];
   detail: {
     id: string;
     type: string;
