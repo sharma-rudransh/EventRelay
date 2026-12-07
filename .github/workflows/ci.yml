@@ -59,3 +59,5 @@ jobs:
           npm run test:browser
       - name: Measure a small three-worker release run
         run: npm run check:release -- 9
+      - name: Verify interrupted demo removes its project
+        run: node scripts/check-demo-interrupt.mjs

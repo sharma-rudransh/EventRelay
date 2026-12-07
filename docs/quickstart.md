@@ -12,6 +12,8 @@ On Windows PowerShell use `npm.cmd run demo`. Docker needs access to the base im
 
 Look for **two different HTTP results**: `202` means the API saved the event and its matching delivery; `receiver HTTP 200` means the worker reached the controlled receiver and recorded its response. The demo provisions an owner, organization, `order.created` subscription and scoped keys, publishes the same submission twice, and checks that it produced one event ID and one delivery. The output includes setup time and elapsed time from publish to observing the receiver response. These are walkthrough timings, not capacity measurements. On completion the demo removes its containers, volumes and app image.
 
+Press Ctrl+C to cancel. Leave the terminal open: the demo lets the current Docker operation finish before removing its containers, volumes, network and image. If the terminal is closed or Docker goes offline, run the **recovery command** printed at startup from the repository root once Docker is available again. It checks the original Docker daemon ID and targets only that demo's generated project and image. It is safe to rerun after cleanup.
+
 ## Publish on a stack you keep
 
 Start the [local stack](../README.md#run-locally), sign in as an owner and open **Endpoints**. Add an enabled subscription for `order.created` **before** publishing. Under **API keys**, create an `events:publish` key and supply it to your shell as `EVENTRELAY_PUBLISH_KEY`. Keep it out of source files and shell history.

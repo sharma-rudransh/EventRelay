@@ -7,7 +7,8 @@ import {
   checkWorkerRecovery,
 } from "./check-worker-recovery.mjs";
 
-const origin = `http://127.0.0.1:${process.env.API_PORT ?? 3000}`;
+const origin = new URL(`http://127.0.0.1:${process.env.API_PORT ?? 3000}`)
+  .origin;
 const flags = process.argv.slice(2);
 assert.ok(
   flags.length === 0 ||

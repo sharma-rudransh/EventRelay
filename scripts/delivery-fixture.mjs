@@ -8,17 +8,22 @@ export async function checkDelivery(
   origin,
   {
     body = { type: "smoke.check", data: { check: true } },
+    signal,
     exercise = async (publish, verifyDelivery) =>
       verifyDelivery(await publish()),
   } = {},
 ) {
+  const requestSignal = () =>
+    signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(5000)])
+      : AbortSignal.timeout(5000);
   async function post(path, body, expected, headers = {}) {
     const response = await fetch(origin + path, {
       method: "POST",
       headers: { "content-type": "application/json", origin, ...headers },
       body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(5000),
+      signal: requestSignal(),
     });
     assert.equal(response.status, expected, path);
     return response;
@@ -56,8 +61,10 @@ export async function checkDelivery(
   const publisher = await token("events:publish");
   const reader = await token("events:read");
   async function publish(key = "smoke-1") {
+    signal?.throwIfAborted();
     const first = await publishEvent(origin, publisher, key, body);
     assert.equal(first.status, 202);
+    signal?.throwIfAborted();
     assert.deepEqual(await publishEvent(origin, publisher, key, body), {
       status: 200,
       id: first.id,
@@ -72,7 +79,7 @@ export async function checkDelivery(
         {
           headers: { authorization: "Bearer " + reader },
           redirect: "error",
-          signal: AbortSignal.timeout(5000),
+          signal: requestSignal(),
         },
       );
       assert.equal(response.status, 200);
@@ -93,7 +100,7 @@ export async function checkDelivery(
         "Unexpected delivery state: " + delivery.state,
       );
       assert.ok(Date.now() < deadline, "Timed out waiting for delivery");
-      await delay(250);
+      await delay(250, undefined, { signal });
     }
   }
 
