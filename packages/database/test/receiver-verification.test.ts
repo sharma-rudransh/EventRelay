@@ -92,9 +92,9 @@ afterAll(async () => {
     await admin.end();
   }
 });
-async function endpoint(type: string) {
-  const base = `/v1/organizations/${org}/endpoints`;
-  const { body } = await owner
+async function endpoint(type: string, tenant = org, manager = owner) {
+  const base = `/v1/organizations/${tenant}/endpoints`;
+  const { body } = await manager
     .post(base)
     .set(header)
     .send({ type })
@@ -104,11 +104,11 @@ async function endpoint(type: string) {
     path,
     id: body.id,
     issue: (p: string) =>
-      owner
+      manager
         .post(path)
         .set(header)
         .send({ url: `https://${fixture.host}/${p}` }),
-    check: (id: string, actor = owner) =>
+    check: (id: string, actor = manager) =>
       actor.post(`${path}/${id}/check`).set(header).send({}),
   };
 }
@@ -241,4 +241,112 @@ it("rejects a generic 200, expired challenges, and a successful response racing 
   expect((await owner.get(ep.path).expect(200)).body.candidate.state).toBe(
     "pending",
   );
+});
+
+it("admits only eligible checks into four shared slots and keeps a refused tenant's challenge usable", async () => {
+  const other = (
+    await outsider
+      .post("/v1/organizations")
+      .set(header)
+      .send({ name: "Other receiver owner" })
+      .expect(201)
+  ).body.id;
+  const fifth = await endpoint("other.check", other, outsider);
+  const { body: retry } = await fifth.issue("fifth").expect(201);
+  const held = [];
+  for (let n = 0; n < 4; n++) {
+    const ep = await endpoint(`slots.${n}`);
+    const { body: c } = await ep.issue("held").expect(201);
+    held.push({ ep, c });
+  }
+  const releases: (() => void)[] = [],
+    checks: Promise<number>[] = [];
+  try {
+    for (const { ep, c } of held) {
+      proof = c.proof;
+      const arrived = new Promise<void>((r) => {
+        entered = r;
+      });
+      const checking = ep.check(c.id).then((r) => r.status);
+      checks.push(checking);
+      await Promise.race([
+        arrived,
+        checking.then((status) => {
+          throw Error(`Probe ended before reaching receiver (${status})`);
+        }),
+      ]);
+      releases.push(release!);
+    }
+    const before = reads;
+    await fifth.check(retry.id, owner).expect(404);
+    await fifth
+      .check(randomUUID())
+      .expect(409, { error: "challenge_unavailable" });
+    await fifth
+      .check(retry.id)
+      .expect("Retry-After", "4")
+      .expect(429, { error: "verification_busy" });
+    expect(reads).toBe(before);
+    expect(
+      (await outsider.get(fifth.path).expect(200)).body.candidate.state,
+    ).toBe("pending");
+  } finally {
+    for (const unblock of releases) unblock();
+    await Promise.all(checks);
+  }
+  expect(await Promise.all(checks)).toEqual([200, 200, 200, 200]);
+  proof = retry.proof;
+  await fifth.check(retry.id).expect(200);
+}, 12000);
+
+it("reads status through tenant contention and distinguishes refusal before and after the probe", async () => {
+  const ep = await endpoint("contention");
+  expect((await owner.get(ep.path).expect(200)).body).toEqual({
+    candidate: null,
+  });
+  const { body: c } = await ep.issue("held").expect(201);
+  const holder = await db.connect();
+  async function lock() {
+    await holder.query("BEGIN");
+    await holder.query(
+      "SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE",
+      [org],
+    );
+  }
+  let checking: Promise<request.Response> | undefined;
+  try {
+    await lock();
+    await ep.check(c.id).expect(429, { error: "admission_busy" });
+    expect((await owner.get(ep.path).expect(200)).body.candidate.state).toBe(
+      "pending",
+    );
+    await member.get(ep.path).expect(404);
+    await holder.query("COMMIT");
+    proof = c.proof;
+    const arrived = new Promise<void>((r) => {
+      entered = r;
+    });
+    checking = ep.check(c.id).then((r) => r);
+    await Promise.race([
+      arrived,
+      checking.then((r) => {
+        throw Error(`Unexpected check response ${r.status}`);
+      }),
+    ]);
+    await lock();
+    release?.();
+    const response = await checking;
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe("challenge_spent");
+    expect(response.headers["retry-after"]).toBeUndefined();
+    expect((await owner.get(ep.path).expect(200)).body.candidate.state).toBe(
+      "attempted",
+    );
+  } finally {
+    release?.();
+    await holder.query("ROLLBACK");
+    holder.release();
+    await checking;
+  }
+  await ep.check(c.id).expect(409, { error: "challenge_unavailable" });
 });

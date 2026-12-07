@@ -703,7 +703,6 @@ paths:
                         { type: string, format: date-time, nullable: true }
         "401": { $ref: "#/components/responses/Status401" }
         "404": { $ref: "#/components/responses/Status404" }
-        "429": { $ref: "#/components/responses/Status429" }
     post:
       summary: Issue a ten-minute proof for a proposed HTTPS URL without changing routing
       security: [{ Session: [] }]
@@ -749,6 +748,7 @@ paths:
         }
     post:
       summary: Check ownership via a bounded HTTPS GET; no event payload is sent
+      description: A 429 from this check does not consume the challenge; honor Retry-After and retry if still pending. A 409 challenge_spent means finalization was refused after the probe; issue and install a fresh challenge.
       security: [{ Session: [] }]
       parameters:
         - $ref: "#/components/parameters/MutationHeader"

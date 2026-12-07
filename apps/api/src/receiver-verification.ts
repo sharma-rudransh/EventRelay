@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Router } from "express";
 import type { Pool } from "pg";
+import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
 import {
   issueProof,
   reserveProof,
@@ -13,6 +14,7 @@ import {
 } from "../../../packages/webhooks/receiver-https.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+class ProbeCapacityFull extends Error {}
 export function mountReceiverVerification(router: Router, db: Pool) {
   const hosts = new Set(
     (process.env.EVENTRELAY_RECEIVER_HOSTS ?? "")
@@ -57,16 +59,13 @@ export function mountReceiverVerification(router: Router, db: Pool) {
       res.status(404).json({ error: "not_found" });
       return;
     }
-    if (active >= 4) {
-      res
-        .set("Retry-After", "4")
-        .status(429)
-        .json({ error: "verification_busy" });
-      return;
-    }
-    active++;
+    let acquired = false;
     try {
-      const candidate = await reserveProof(db, scope, scope.id);
+      const candidate = await reserveProof(db, scope, scope.id, () => {
+        if (active >= 4) throw new ProbeCapacityFull();
+        active++;
+        acquired = true;
+      });
       if (!candidate) {
         res.status(404).json({ error: "not_found" });
         return;
@@ -92,13 +91,29 @@ export function mountReceiverVerification(router: Router, db: Pool) {
         res.status(422).json({ error: "receiver_proof_failed" });
         return;
       }
+    } catch (error) {
+      if (!(error instanceof ProbeCapacityFull)) throw error;
+      res
+        .set("Retry-After", "4")
+        .status(429)
+        .json({ error: "verification_busy" });
+      return;
+    } finally {
+      if (acquired) active--;
+    }
+    try {
       const confirmed = await confirmProof(db, scope, scope.id);
       if (confirmed === null) res.status(404).json({ error: "not_found" });
       else if (!confirmed)
         res.status(409).json({ error: "challenge_unavailable" });
       else res.json({ id: scope.id, state: "verified" });
-    } finally {
-      active--;
+    } catch (error) {
+      if (!(error instanceof AdmissionBusy)) throw error;
+      res.status(409).json({
+        error: "challenge_spent",
+        message:
+          "Verification could not be saved. Issue and install a fresh challenge.",
+      });
     }
   });
 }

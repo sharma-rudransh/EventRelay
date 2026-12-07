@@ -44,20 +44,26 @@ export function issueProof(db: Pool, scope: ProofScope, url: string | null) {
       : ("cooldown" as const);
   });
 }
-export function reserveProof(db: Pool, scope: ProofScope, id: string) {
-  return withEndpoint(
-    db,
-    scope,
-    async (tx) =>
-      (
-        await tx.query<{ url: string; proof_digest: Buffer }>(
-          `UPDATE receiver_proofs SET attempted_at=statement_timestamp()
+export function reserveProof(
+  db: Pool,
+  scope: ProofScope,
+  id: string,
+  acquireSlot: () => void,
+) {
+  return withEndpoint(db, scope, async (tx) => {
+    const candidate = (
+      await tx.query<{ url: string; proof_digest: Buffer }>(
+        `UPDATE receiver_proofs SET attempted_at=statement_timestamp()
     WHERE organization_id=$1 AND endpoint_id=$2 AND challenge_id=$3 AND attempted_at IS NULL AND expires_at>statement_timestamp()
     RETURNING url,proof_digest`,
-          [scope.org, scope.endpoint, id],
-        )
-      ).rows.at(0) ?? ("unavailable" as const),
-  );
+        [scope.org, scope.endpoint, id],
+      )
+    ).rows.at(0);
+    if (!candidate) return "unavailable" as const;
+    // Throwing here rolls back attempted_at. No probe starts before COMMIT.
+    acquireSlot();
+    return candidate;
+  });
 }
 export function confirmProof(db: Pool, scope: ProofScope, id: string) {
   return withEndpoint(
@@ -73,17 +79,16 @@ export function confirmProof(db: Pool, scope: ProofScope, id: string) {
       ).rowCount === 1,
   );
 }
-export function proofStatus(db: Pool, scope: ProofScope) {
-  return withEndpoint(db, scope, async (tx) => ({
-    candidate:
-      (
-        await tx.query(
-          `SELECT challenge_id AS id,url,expires_at AS "expiresAt",verified_at AS "verifiedAt",
-    CASE WHEN verified_at IS NOT NULL THEN 'verified' WHEN expires_at<=statement_timestamp() THEN 'expired'
-    WHEN attempted_at IS NOT NULL THEN 'attempted' ELSE 'pending' END AS state
-    FROM receiver_proofs WHERE organization_id=$1 AND endpoint_id=$2`,
-          [scope.org, scope.endpoint],
-        )
-      ).rows[0] ?? null,
-  }));
+export async function proofStatus(db: Pool, scope: ProofScope) {
+  const rows = await db.query(
+    `SELECT (SELECT jsonb_build_object(
+      'id',p.challenge_id,'url',p.url,'expiresAt',p.expires_at,'verifiedAt',p.verified_at,
+      'state',CASE WHEN p.verified_at IS NOT NULL THEN 'verified' WHEN p.expires_at<=statement_timestamp() THEN 'expired'
+        WHEN p.attempted_at IS NOT NULL THEN 'attempted' ELSE 'pending' END)
+      FROM receiver_proofs p WHERE p.organization_id=e.organization_id AND p.endpoint_id=e.id) AS candidate
+    FROM endpoints e JOIN memberships m ON m.organization_id=e.organization_id
+    WHERE e.organization_id=$1 AND e.id=$2 AND e.retired_at IS NULL AND m.user_id=$3 AND m.role='owner'`,
+    [scope.org, scope.endpoint, scope.owner],
+  );
+  return rows.rows.at(0) ?? null;
 }
