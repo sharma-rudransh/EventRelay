@@ -963,8 +963,31 @@ pre {
   min-width: 0;
 }
 .endpoint {
+  flex-wrap: wrap;
   padding: 12px 20px;
   border-top: 1px solid var(--line);
+}
+.retirements {
+  padding: 16px 20px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.endpoint-options > details {
+  padding: 0 20px 16px;
+}
+.endpoint-options p,
+.retirements section > p {
+  margin-block: 8px;
+}
+.retirements details {
+  margin-block: 10px;
+}
+.retirements ul {
+  padding-inline-start: 20px;
+}
+.retirements li,
+.retirements section {
+  margin-block-end: 8px;
 }
 .key-management,
 .key-secret {

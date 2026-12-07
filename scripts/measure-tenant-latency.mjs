@@ -62,10 +62,10 @@ async function trial(api, concurrency, addedDelay, signal) {
         "INSERT INTO organizations(id,name) VALUES ($1,'latency fixture')",
         [org],
       );
-      await api.query(
-        "INSERT INTO endpoints(organization_id,url,event_type) VALUES ($1,$2,'probe')",
-        [org, mockEndpoint],
-      );
+      await api.query("SELECT create_receiver($1,$2,'probe')", [
+        org,
+        mockEndpoint,
+      ]);
     }
     for (let n = 0; n < pairs; n++) {
       for (const org of orgs) {

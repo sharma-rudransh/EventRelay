@@ -568,7 +568,7 @@ it("serves settled publishes and returns retry guidance for a busy organization"
 it("allows only one subscription into the final slot without exposing the limit to other tenants", async () => {
   const org = await newOrg(owner);
   await pool.query(
-    "INSERT INTO endpoints(organization_id,url,event_type) SELECT $1,'http://127.0.0.1:4000/webhooks','seed' FROM generate_series(1,15)",
+    "SELECT create_receiver($1,'http://127.0.0.1:4000/webhooks','seed') FROM generate_series(1,15)",
     [org],
   );
   const add = (user: string) =>

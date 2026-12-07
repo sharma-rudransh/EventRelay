@@ -21,9 +21,19 @@ import {
   verifiedWorker,
 } from "../../../apps/worker/src/worker.ts";
 import { admissionTransaction, AdmissionBusy } from "../src/admission.ts";
-import { claimDelivery, finishDelivery } from "../src/deliveries.ts";
+import {
+  claimDelivery,
+  finishDelivery,
+  replayDelivery,
+} from "../src/deliveries.ts";
+import {
+  endpointDetail,
+  retireEndpoint,
+  listEndpoints,
+} from "../src/endpoints.ts";
 import {
   deliveryHistory,
+  addSubscription,
   mockEndpoint,
   publishEvent,
 } from "../src/ingestion.ts";
@@ -51,7 +61,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await db.query(
-    "TRUNCATE events, endpoints, deliveries, delivery_attempts, delivery_replays",
+    "TRUNCATE events, endpoints, deliveries, delivery_attempts, delivery_replays, subscriptions, destination_revisions",
   );
 });
 afterAll(async () => {
@@ -65,10 +75,11 @@ afterAll(async () => {
 });
 
 async function subscribe(tenant = org, type = "order.created") {
-  await db.query(
-    "INSERT INTO endpoints(organization_id, url, event_type) VALUES ($1,$2,$3)",
-    [tenant, mockEndpoint, type],
-  );
+  await db.query("SELECT create_receiver($1,$2,$3)", [
+    tenant,
+    mockEndpoint,
+    type,
+  ]);
 }
 function publish(key: string, tenant = org) {
   return publishEvent(db, tenant, key, "order.created", {
@@ -76,6 +87,131 @@ function publish(key: string, tenant = org) {
     paid: true,
   });
 }
+
+it("pins the recipient across retry and replay, then retires only outstanding work and keeps an exact receipt", async () => {
+  const owner = randomUUID(),
+    member = randomUUID();
+  for (const [id, role] of [
+    [owner, "owner"],
+    [member, "member"],
+  ]) {
+    await db.query(
+      `INSERT INTO "user"(id,name,email,"emailVerified") VALUES($1,'test',$2,false)`,
+      [id, id + "@example.test"],
+    );
+    await db.query(
+      "INSERT INTO memberships(organization_id,user_id,role) VALUES($1,$2,$3)",
+      [org, id, role],
+    );
+  }
+  await subscribe();
+  const ep = (await db.query("SELECT id FROM endpoints")).rows[0].id;
+  expect(await addSubscription(db, org, member, ep, "invoice")).toBe(404);
+  expect(await addSubscription(db, org, owner, ep, "invoice")).toBe(201);
+  expect(await addSubscription(db, org, owner, ep, "invoice")).toBe(200);
+  const first = await publishEvent(db, org, "v1", "invoice", {});
+  await db.query(
+    `INSERT INTO destination_revisions VALUES($1,$2,2,'https://unapproved.invalid/new')`,
+    [org, ep],
+  );
+  await db.query("UPDATE endpoints SET current_revision=2 WHERE id=$1", [ep]);
+  const original = (await claimDelivery(db))!;
+  expect(original.url).toBe(mockEndpoint);
+  await finishDelivery(db, original, 503);
+  await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+    original.id,
+  ]);
+  const retry = (await claimDelivery(db))!;
+  expect(retry.url).toBe(mockEndpoint);
+  await finishDelivery(db, retry, 410);
+  expect(await replayDelivery(db, org, original.id, owner, 2)).toBe(202);
+  const replay = (await claimDelivery(db))!;
+  expect(replay.url).toBe(mockEndpoint);
+  await finishDelivery(db, replay, 200);
+  const active = async (key: string) => {
+    await publish(key);
+    const claim = (await claimDelivery(db))!;
+    expect(claim.url).toBe("https://unapproved.invalid/new");
+    return claim;
+  };
+  const rejected = await active("permanent-failure");
+  await finishDelivery(db, rejected, 410);
+  const delayed = await active("retrying");
+  await finishDelivery(db, delayed, 503, false, "900");
+  const lost = await active("lost-flight"),
+    failed = await active("failed-flight");
+  await publish("successful-flight");
+  expect(await retireEndpoint(db, org, member, ep)).toBeNull();
+  expect(await retireEndpoint(db, other, owner, ep)).toBeNull();
+  const holder = await db.connect();
+  const { live, pending, receipt } = await (async () => {
+    // The worker has chosen a delivery, but its claim is not committed when
+    // the owner retires. The receipt must reflect the committed claim.
+    try {
+      await holder.query("BEGIN");
+      const pid = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0]
+        .pid;
+      const live = (await claimDelivery(holder))!;
+      const pending = await publish("waiting");
+      const retiring = retireEndpoint(db, org, owner, ep);
+      try {
+        await expect
+          .poll(
+            async () =>
+              (
+                await db.query(
+                  "SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                  [pid],
+                )
+              ).rowCount,
+          )
+          .toBe(1);
+      } finally {
+        await holder.query("COMMIT");
+      }
+      return { live, pending, receipt: await retiring };
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+  })();
+  expect(receipt?.inFlight.map((e) => e.id).sort()).toEqual(
+    [live.id, lost.id, failed.id].sort(),
+  );
+  expect(receipt?.canceled.map((e) => e.event).sort()).toEqual(
+    [delayed.event_id, pending.id].sort(),
+  );
+  expect(await finishDelivery(db, live, 200)).toBe(true);
+  expect(await finishDelivery(db, failed, 503)).toBe(true);
+  await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+    lost.id,
+  ]);
+  expect(await claimDelivery(db)).toBeNull();
+  expect(await claimDelivery(db)).toBeUndefined();
+  for (const [event, state, outcome] of [
+    [live.event_id, "delivered", "delivered"],
+    [failed.event_id, "canceled", "failed"],
+    [lost.event_id, "canceled", "abandoned"],
+  ]) {
+    expect((await deliveryHistory(db, org, event))?.deliveries).toMatchObject([
+      { state, attempts: [{ number: 1, outcome }] },
+    ]);
+  }
+  expect((await deliveryHistory(db, org, first.id!))?.deliveries).toMatchObject(
+    [{ state: "delivered" }],
+  );
+  expect(await replayDelivery(db, org, failed.id, owner, 1)).toBe(409);
+  expect(await replayDelivery(db, org, rejected.id, owner, 1)).toBe(409);
+  expect(
+    (await deliveryHistory(db, org, (await publish("after")).id!))?.deliveries,
+  ).toEqual([]);
+  expect(await retireEndpoint(db, org, owner, ep)).toEqual(receipt);
+  expect((await endpointDetail(db, org, member, ep)).receipt).toEqual(receipt);
+  expect(await endpointDetail(db, other, member, ep)).toBeUndefined();
+  expect(
+    (await listEndpoints(db, org, member, true, null)).items,
+  ).toMatchObject([{ id: ep, enabled: false }]);
+});
 
 it("correlates concurrent tenant and auth 500s when PostgreSQL cannot see the application tables", async () => {
   const isolated = new Pool({ options: "-c search_path=pg_catalog" });
@@ -288,7 +424,8 @@ it("limits concurrent fan-out per tenant and admits a rejected publish after spa
 it("dead-letters an unapproved stored destination without sending a request", async () => {
   await subscribe();
   await db.query(
-    "UPDATE endpoints SET url='https://unapproved.invalid/webhooks'",
+    `WITH added AS (INSERT INTO destination_revisions SELECT organization_id,id,2,'https://unapproved.invalid/webhooks' FROM endpoints RETURNING endpoint_id)
+     UPDATE endpoints SET current_revision=2 FROM added WHERE id=added.endpoint_id`,
   );
   const event = await publish("blocked");
   let hits = 0;

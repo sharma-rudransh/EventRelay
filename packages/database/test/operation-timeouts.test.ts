@@ -26,10 +26,10 @@ beforeAll(async () => {
     "INSERT INTO organizations(id,name) VALUES ($1,'timeouts')",
     [org],
   );
-  await admin.query(
-    "INSERT INTO endpoints(organization_id,url,event_type) VALUES ($1,$2,'test')",
-    [org, mockEndpoint],
-  );
+  await admin.query("SELECT create_receiver($1,$2,'test')", [
+    org,
+    mockEndpoint,
+  ]);
 });
 afterAll(async () => {
   try {

@@ -7,6 +7,7 @@ export type EventRow = {
   dead: number;
   active: number;
   total: number;
+  canceled?: number;
 };
 export type Delivery = {
   id: string;
@@ -14,6 +15,8 @@ export type Delivery = {
   state: string;
   count: number;
   replayed: boolean;
+  retired?: boolean;
+  revision?: number;
   attempts: {
     number: number;
     outcome: string | null;
@@ -24,7 +27,7 @@ export type Delivery = {
 export type LabScenario = "retry_once" | "reject";
 export type Snapshot = {
   events: EventRow[];
-  endpoints: { id: string; type: string; enabled: boolean }[];
+  endpoints: { id: string; type: string; types?: string[]; enabled: boolean }[];
   detail: {
     id: string;
     type: string;

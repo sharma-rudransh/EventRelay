@@ -11,6 +11,8 @@ import { Pool } from "pg";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const previous = "96a2a7923eec15148776fa20a5f62f6174ecd2f5";
 const dashboard = "17e4f29c09c22a9b9bcdb17bbd98e7209a66485f";
+const endpointUpgrade = process.argv.includes("--endpoints");
+const quickstart = "1a1b413";
 const scratch = await mkdtemp(join(tmpdir(), "eventrelay-rollback-"));
 const password = randomBytes(32).toString("hex");
 let container;
@@ -31,7 +33,11 @@ async function version(commit) {
     "admission",
     "ingestion",
     "migrate",
-    ...(commit === dashboard ? ["dashboard"] : ["deliveries"]),
+    ...(commit === dashboard
+      ? ["dashboard"]
+      : commit === quickstart
+        ? ["deliveries", "dashboard"]
+        : ["deliveries"]),
   ];
   for (const folder of ["src", "migrations"])
     await mkdir(join(base, folder), { recursive: true });
@@ -78,8 +84,14 @@ async function snapshot(db) {
 }
 
 try {
-  const old = await version(previous);
-  const next = await version(dashboard);
+  const old = await version(endpointUpgrade ? quickstart : previous);
+  const next = endpointUpgrade
+    ? {
+        ...(await import("../packages/database/src/migrate.ts")),
+        ...(await import("../packages/database/src/ingestion.ts")),
+        ...(await import("../packages/database/src/dashboard.ts")),
+      }
+    : await version(dashboard);
   container = docker(
     "run",
     "--rm",
@@ -136,7 +148,7 @@ try {
   }
   pg("createdb", "source");
   const source = pool("source");
-  assert.equal((await old.migrate(source)).length, 6);
+  assert.equal((await old.migrate(source)).length, endpointUpgrade ? 11 : 6);
   const org = randomUUID();
   const owner = randomUUID();
   await source.query(
@@ -160,84 +172,160 @@ try {
   const claim = await old.claimDelivery(source);
   assert.equal(claim.event_id, event.id);
   await old.finishDelivery(source, claim, 200);
-  const before = await snapshot(source);
-  assert.equal(before.deliveries.length, 2);
-  assert.equal(before.delivery_attempts.length, 1);
-  assert.equal(before.delivery_attempts[0].row.http_status, 200);
-  // No app listener or worker process: only explicit calls below can publish
-  // or claim. Keep the source intact and restore into a different empty DB.
-  pg("pg_dump", "-Fc", "-f", "/tmp/before.dump", "source");
-  assert.deepEqual(await next.migrate(source), ["007_dashboard.sql"]);
-  assert.equal(
-    await next.setEndpointEnabled(source, org, owner, paused, false),
-    true,
-  );
-  const pauses = (
-    await source.query(
-      "SELECT organization_id,id FROM endpoints WHERE NOT enabled",
-    )
-  ).rows;
-  assert.deepEqual(pauses, [{ organization_id: org, id: paused }]);
-
-  pg("createdb", "restored");
-  pg(
-    "pg_restore",
-    "--exit-on-error",
-    "--single-transaction",
-    "-d",
-    "restored",
-    "/tmp/before.dump",
-  );
-  const restored = pool("restored");
-  assert.deepEqual(await old.migrate(restored), []);
-  assert.deepEqual(await snapshot(restored), before);
-  console.log(
-    "006 restore matched the ledger, endpoints, event, both deliveries and attempt history.",
-  );
-  assert.deepEqual(await next.migrate(restored), ["007_dashboard.sql"]);
-  assert.deepEqual(
-    (
-      await restored.query("SELECT enabled FROM endpoints WHERE id=$1", [
-        paused,
-      ])
-    ).rows,
-    [{ enabled: true }],
-  );
-  for (const ep of pauses)
+  if (endpointUpgrade) {
+    // A paused subscription and an in-progress retry both predate the backup.
     assert.equal(
-      await next.setEndpointEnabled(
-        restored,
-        ep.organization_id,
-        owner,
-        ep.id,
-        false,
-      ),
+      await old.setEndpointEnabled(source, org, owner, paused, false),
       true,
     );
-  assert.deepEqual(
-    await next.publishEvent(restored, org, "before", type, body),
-    { status: 200, id: event.id },
-  );
-  const fresh = await next.publishEvent(restored, org, "after", type, body);
-  assert.equal(fresh.status, 202);
-  assert.deepEqual(
-    (
-      await restored.query(
-        "SELECT endpoint_id FROM deliveries WHERE event_id=$1",
-        [fresh.id],
+    const retry = await old.claimDelivery(source);
+    assert.ok(await old.finishDelivery(source, retry, 503, false, "900"));
+    const third = await old.subscribeEndpoint(source, org, owner, type);
+    assert.ok(third.id);
+    const queued = await old.publishEvent(source, org, "queued", type, {});
+    assert.equal(queued.status, 202);
+    const before = await snapshot(source);
+    pg("pg_dump", "-Fc", "-f", "/tmp/before.dump", "source");
+    assert.deepEqual(await next.migrate(source), [
+      "012_endpoint_subscriptions.sql",
+    ]);
+    const fanout = async (db, id) =>
+      (
+        await db.query(
+          "SELECT endpoint_id FROM deliveries WHERE event_id=$1 ORDER BY endpoint_id",
+          [id],
+        )
+      ).rows.map((row) => row.endpoint_id);
+    const expected = await fanout(source, queued.id);
+    assert.deepEqual(expected, [active, third.id].sort());
+    assert.deepEqual(
+      await fanout(
+        source,
+        (await next.publishEvent(source, org, "after", type, {})).id,
+      ),
+      expected,
+    );
+    const migrated = (await snapshot(source)).deliveries
+      .map(({ row }) => row)
+      .filter((row) => before.deliveries.some((d) => d.row.id === row.id));
+    assert.equal(migrated.length, before.deliveries.length);
+    for (const { row } of before.deliveries) {
+      const { destination_revision, stop_after_attempt, ...legacy } =
+        migrated.find((d) => d.id === row.id);
+      assert.equal(destination_revision, 1);
+      assert.equal(stop_after_attempt, false);
+      assert.deepEqual(legacy, row);
+    }
+    assert.deepEqual(
+      (await snapshot(source)).delivery_attempts,
+      before.delivery_attempts,
+    );
+    pg("createdb", "restored");
+    pg(
+      "pg_restore",
+      "--exit-on-error",
+      "--single-transaction",
+      "-d",
+      "restored",
+      "/tmp/before.dump",
+    );
+    const restored = pool("restored");
+    assert.deepEqual(await old.migrate(restored), []);
+    assert.deepEqual(await snapshot(restored), before);
+    assert.deepEqual(
+      await old.publishEvent(restored, org, "queued", type, {}),
+      { status: 200, id: queued.id },
+    );
+    assert.deepEqual(
+      await fanout(
+        restored,
+        (await old.publishEvent(restored, org, "rollback", type, {})).id,
+      ),
+      expected,
+    );
+    console.log(
+      "011 backup restored with identical ledger, endpoints, attempts and deliveries; legacy and migrated publishers matched the same two active endpoint IDs.",
+    );
+  } else {
+    const before = await snapshot(source);
+    assert.equal(before.deliveries.length, 2);
+    assert.equal(before.delivery_attempts.length, 1);
+    assert.equal(before.delivery_attempts[0].row.http_status, 200);
+    // No app listener or worker process: only explicit calls below can publish
+    // or claim. Keep the source intact and restore into a different empty DB.
+    pg("pg_dump", "-Fc", "-f", "/tmp/before.dump", "source");
+    assert.deepEqual(await next.migrate(source), ["007_dashboard.sql"]);
+    assert.equal(
+      await next.setEndpointEnabled(source, org, owner, paused, false),
+      true,
+    );
+    const pauses = (
+      await source.query(
+        "SELECT organization_id,id FROM endpoints WHERE NOT enabled",
       )
-    ).rows,
-    [{ endpoint_id: active }],
-  );
-  const after = await snapshot(restored);
-  assert.deepEqual(
-    after.deliveries.filter((d) => d.row.event_id === event.id),
-    before.deliveries,
-  );
-  assert.deepEqual(after.delivery_attempts, before.delivery_attempts);
-  console.log(
-    "007 pause reapplied; original key returned its event, new publish queued only the enabled endpoint.",
-  );
+    ).rows;
+    assert.deepEqual(pauses, [{ organization_id: org, id: paused }]);
+
+    pg("createdb", "restored");
+    pg(
+      "pg_restore",
+      "--exit-on-error",
+      "--single-transaction",
+      "-d",
+      "restored",
+      "/tmp/before.dump",
+    );
+    const restored = pool("restored");
+    assert.deepEqual(await old.migrate(restored), []);
+    assert.deepEqual(await snapshot(restored), before);
+    console.log(
+      "006 restore matched the ledger, endpoints, event, both deliveries and attempt history.",
+    );
+    assert.deepEqual(await next.migrate(restored), ["007_dashboard.sql"]);
+    assert.deepEqual(
+      (
+        await restored.query("SELECT enabled FROM endpoints WHERE id=$1", [
+          paused,
+        ])
+      ).rows,
+      [{ enabled: true }],
+    );
+    for (const ep of pauses)
+      assert.equal(
+        await next.setEndpointEnabled(
+          restored,
+          ep.organization_id,
+          owner,
+          ep.id,
+          false,
+        ),
+        true,
+      );
+    assert.deepEqual(
+      await next.publishEvent(restored, org, "before", type, body),
+      { status: 200, id: event.id },
+    );
+    const fresh = await next.publishEvent(restored, org, "after", type, body);
+    assert.equal(fresh.status, 202);
+    assert.deepEqual(
+      (
+        await restored.query(
+          "SELECT endpoint_id FROM deliveries WHERE event_id=$1",
+          [fresh.id],
+        )
+      ).rows,
+      [{ endpoint_id: active }],
+    );
+    const after = await snapshot(restored);
+    assert.deepEqual(
+      after.deliveries.filter((d) => d.row.event_id === event.id),
+      before.deliveries,
+    );
+    assert.deepEqual(after.delivery_attempts, before.delivery_attempts);
+    console.log(
+      "007 pause reapplied; original key returned its event, new publish queued only the enabled endpoint.",
+    );
+  }
 } finally {
   try {
     await Promise.all(pools.map((db) => db.end()));

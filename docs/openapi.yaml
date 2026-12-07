@@ -536,6 +536,37 @@ paths:
   /v1/organizations/{org}/endpoints:
     parameters:
       - $ref: "#/components/parameters/org"
+    get:
+      summary: List active or retired endpoints as an organization member
+      security: [{ Session: [] }]
+      parameters:
+        - {
+            name: retired,
+            in: query,
+            schema: { type: boolean, default: false },
+          }
+        - {
+            name: after,
+            in: query,
+            description: Last endpoint ID from the previous page.,
+            schema: { type: string, format: uuid },
+          }
+      responses:
+        "200":
+          description: Up to 16 endpoints ordered by ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    {
+                      type: array,
+                      items: { $ref: "#/components/schemas/EndpointSummary" },
+                    }
+        "400": { $ref: "#/components/responses/Status400" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "404": { $ref: "#/components/responses/Status404" }
     post:
       summary: Subscribe the controlled receiver as the owner
       security:
@@ -585,6 +616,23 @@ paths:
     parameters:
       - $ref: "#/components/parameters/org"
       - $ref: "#/components/parameters/id"
+    get:
+      summary: Inspect endpoint configuration and its retirement receipt as a member
+      security: [{ Session: [] }]
+      responses:
+        "200":
+          description: Receipt is null until retirement.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/EndpointSummary" }
+                  - type: object
+                    properties:
+                      receipt:
+                        { $ref: "#/components/schemas/RetirementReceipt" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "404": { $ref: "#/components/responses/Status404" }
     patch:
       summary: Pause or resume new deliveries as the owner
       security:
@@ -621,6 +669,55 @@ paths:
                   type: boolean
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/endpoints/{id}/subscriptions:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+    post:
+      summary: Subscribe an existing endpoint to an additional event type as the owner
+      security: [{ Session: [] }]
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              additionalProperties: false
+              properties:
+                { type: { type: string, minLength: 1, maxLength: 128 } }
+      responses:
+        "201":
+          { description: Subscription created; returns endpoint id and type. }
+        "200":
+          { description: Already subscribed; returns the same id and type. }
+        "400": { $ref: "#/components/responses/Status400" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "403": { $ref: "#/components/responses/Status403" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "409": { $ref: "#/components/responses/Status409" }
+        "429": { $ref: "#/components/responses/Status429" }
+  /v1/organizations/{org}/endpoints/{id}/retire:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+    post:
+      summary: Retire an endpoint as the owner and stop future attempts
+      security: [{ Session: [] }]
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+      responses:
+        "200":
+          description: Snapshot of affected deliveries. Repeating retirement returns the original receipt.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RetirementReceipt" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "403": { $ref: "#/components/responses/Status403" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "429": { $ref: "#/components/responses/Status429" }
   /v1/organizations/{org}/lab:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -934,6 +1031,31 @@ components:
         - retry_wait
         - delivered
         - dead_letter
+        - canceled
+    EndpointSummary:
+      type: object
+      required: [id, enabled, retiredAt, revision, types]
+      properties:
+        id: { type: string, format: uuid }
+        enabled: { type: boolean }
+        retiredAt: { type: string, format: date-time, nullable: true }
+        revision: { type: integer }
+        types: { type: array, items: { type: string } }
+    RetirementItems:
+      type: array
+      items:
+        type: object
+        required: [id, event]
+        properties:
+          id: { type: string, format: uuid, description: Delivery ID }
+          event: { type: string, format: uuid, description: Event ID }
+    RetirementReceipt:
+      type: object
+      nullable: true
+      required: [canceled, inFlight]
+      properties:
+        canceled: { $ref: "#/components/schemas/RetirementItems" }
+        inFlight: { $ref: "#/components/schemas/RetirementItems" }
     Attempt:
       type: object
       required:
@@ -1037,6 +1159,8 @@ components:
           type: integer
         dead:
           type: integer
+        canceled:
+          type: integer
         active:
           type: integer
         total:
@@ -1064,6 +1188,8 @@ components:
         replayed:
           type: boolean
           description: An owner has replayed this delivery at least once.
+        retired: { type: boolean }
+        revision: { type: integer }
         attempts:
           type: array
           items:
@@ -1112,6 +1238,7 @@ components:
                 type: string
               enabled:
                 type: boolean
+              types: { type: array, items: { type: string } }
         detail:
           type: object
           required:

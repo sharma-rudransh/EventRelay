@@ -12,7 +12,13 @@ import {
 } from "../../../packages/database/src/dashboard.ts";
 import { replayDelivery } from "../../../packages/database/src/deliveries.ts";
 import {
+  retireEndpoint,
+  endpointDetail,
+  listEndpoints,
+} from "../../../packages/database/src/endpoints.ts";
+import {
   deliveryHistory,
+  addSubscription,
   publishEvent,
   subscribeEndpoint,
 } from "../../../packages/database/src/ingestion.ts";
@@ -318,6 +324,72 @@ export function tenantRoutes(
       return;
     }
     res.sendStatus(204);
+  });
+  router.get("/organizations/:org/endpoints", async (req, res) => {
+    const { after, retired } = req.query;
+    if (
+      (after !== undefined &&
+        (typeof after !== "string" || !uuid.test(after))) ||
+      (retired !== undefined && retired !== "true" && retired !== "false")
+    ) {
+      res.status(400).json({ error: "invalid_filter" });
+      return;
+    }
+    const page = await listEndpoints(
+      db,
+      req.params.org,
+      res.locals.userId,
+      retired === "true",
+      after ?? null,
+    );
+    if (!page) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json(page);
+  });
+  router.get("/organizations/:org/endpoints/:id", async (req, res) => {
+    const { org, id } = req.params;
+    const ep =
+      uuid.test(id) && (await endpointDetail(db, org, res.locals.userId, id));
+    if (!ep) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json(ep);
+  });
+  router.post(
+    "/organizations/:org/endpoints/:id/subscriptions",
+    async (req, res) => {
+      const { org, id } = req.params;
+      const type = label(req.body?.type);
+      if (!type || Object.keys(req.body).some((k) => k !== "type")) {
+        res.status(400).json({ error: "invalid_subscription" });
+        return;
+      }
+      const status = uuid.test(id)
+        ? await addSubscription(db, org, res.locals.userId, id, type)
+        : 404;
+      res
+        .status(status)
+        .json(
+          status === 404
+            ? { error: "not_found" }
+            : status === 409
+              ? { error: "subscription_limit" }
+              : { id, type },
+        );
+    },
+  );
+  router.post("/organizations/:org/endpoints/:id/retire", async (req, res) => {
+    const { org, id } = req.params;
+    const result =
+      uuid.test(id) && (await retireEndpoint(db, org, res.locals.userId, id));
+    if (!result) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    res.json(result);
   });
   router.post("/organizations/:org/lab", async (req, res) => {
     const { endpoint, scenario, requestId } = req.body ?? {};

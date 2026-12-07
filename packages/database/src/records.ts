@@ -34,7 +34,7 @@ export async function saveEndpoint(
   url: string,
 ) {
   const result = await db.query<{ id: string }>(
-    "INSERT INTO endpoints (organization_id, url) VALUES ($1, $2) RETURNING id",
+    "SELECT create_receiver($1,$2,NULL) AS id",
     [organizationId, url],
   );
   return result.rows[0].id;
@@ -46,7 +46,7 @@ export async function findEndpoint(
   id: string,
 ) {
   const result = await db.query<{ id: string; url: string }>(
-    "SELECT id, url FROM endpoints WHERE organization_id = $1 AND id = $2",
+    "SELECT e.id,r.url FROM endpoints e JOIN destination_revisions r ON (r.organization_id,r.endpoint_id,r.revision)=(e.organization_id,e.id,e.current_revision) WHERE e.organization_id=$1 AND e.id=$2",
     [organizationId, id],
   );
   return result.rows.at(0) ?? null;
