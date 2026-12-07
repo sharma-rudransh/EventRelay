@@ -191,6 +191,7 @@ try {
       "012_endpoint_subscriptions.sql",
       "013_receiver_proofs.sql",
       "014_endpoint_signing_keys.sql",
+      "015_endpoint_key_rotations.sql",
     ]);
     const fanout = async (db, id) =>
       (

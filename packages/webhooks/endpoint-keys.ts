@@ -13,7 +13,12 @@ export function masterKeys(config: string | undefined) {
   return ring;
 }
 
-type Slot = { org: string; endpoint: string; revision: number };
+type Slot = {
+  org: string;
+  endpoint: string;
+  revision: number;
+  rotationId?: string;
+};
 function context(slot: Slot, master: string) {
   return Buffer.from(
     JSON.stringify([
@@ -22,6 +27,7 @@ function context(slot: Slot, master: string) {
       slot.endpoint.toLowerCase(),
       slot.revision,
       master,
+      ...(slot.rotationId ? ["rotation", slot.rotationId.toLowerCase()] : []),
     ]),
   );
 }

@@ -61,7 +61,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await db.query(
-    "TRUNCATE events, endpoints, deliveries, delivery_attempts, delivery_replays, subscriptions, destination_revisions, receiver_proofs, endpoint_signing_keys",
+    "TRUNCATE events, endpoints, deliveries, delivery_attempts, delivery_replays, subscriptions, destination_revisions, receiver_proofs, endpoint_signing_keys, endpoint_key_rotations",
   );
 });
 afterAll(async () => {
