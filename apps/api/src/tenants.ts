@@ -245,6 +245,14 @@ export function tenantRoutes(
       res.locals.userId,
       type,
     );
+    if (endpoint === "inventory_limit") {
+      res.status(409).json({
+        error: "endpoint_inventory_limit",
+        message:
+          "Endpoint inventory is full, including retired endpoints. Retiring another endpoint will not free a slot.",
+      });
+      return;
+    }
     if (endpoint === "limit") {
       res.status(409).json({ error: "subscription_limit" });
       return;

@@ -90,6 +90,7 @@ try {
         ...(await import("../packages/database/src/migrate.ts")),
         ...(await import("../packages/database/src/ingestion.ts")),
         ...(await import("../packages/database/src/dashboard.ts")),
+        ...(await import("../packages/database/src/endpoints.ts")),
       }
     : await version(dashboard);
   container = docker(
@@ -243,8 +244,60 @@ try {
       ),
       expected,
     );
+    // Only explicit DB calls run in this drill; neither restore sends HTTP.
+    const receipt = await next.retireEndpoint(source, org, owner, third.id);
+    const canceled = receipt.canceled.map(({ id }) => id);
+    const canceledAtBackup = receipt.canceled.find(
+      ({ event }) => event === queued.id,
+    );
+    assert.ok(canceledAtBackup);
+    assert.ok(
+      await old.setEndpointEnabled(restored, org, owner, third.id, false),
+    );
+    const oldClaims = [];
+    for (let job; (job = await old.claimDelivery(restored));) {
+      oldClaims.push(job.id);
+      assert.ok(await old.finishDelivery(restored, job, 200));
+    }
+    assert.ok(
+      oldClaims.includes(canceledAtBackup.id),
+      "011 can still claim the subsequently canceled delivery despite the pause",
+    );
+
+    pg("pg_dump", "-Fc", "-f", "/tmp/retired.dump", "source");
+    pg("createdb", "preserved");
+    pg(
+      "pg_restore",
+      "--exit-on-error",
+      "--single-transaction",
+      "-d",
+      "preserved",
+      "/tmp/retired.dump",
+    );
+    const preserved = pool("preserved");
+    assert.deepEqual(await next.migrate(preserved), []);
+    assert.deepEqual(
+      (await next.endpointDetail(preserved, org, owner, third.id)).receipt,
+      receipt,
+    );
+    const checked = await preserved.query(
+      "SELECT id,state FROM deliveries WHERE id=ANY($1::uuid[])",
+      [canceled],
+    );
+    assert.equal(checked.rowCount, canceled.length);
+    assert.ok(checked.rows.every((row) => row.state === "canceled"));
+    assert.deepEqual(
+      await fanout(
+        preserved,
+        (await next.publishEvent(preserved, org, "recovered", type, {})).id,
+      ),
+      [active],
+    );
     console.log(
       "011 backup restored with identical ledger, endpoints, attempts and deliveries; legacy and migrated publishers matched the same two active endpoint IDs.",
+    );
+    console.log(
+      "Paused 011 restore still claimed a canceled ID; post-retirement 012 restore preserved every canceled ID in terminal state, its receipt, and the remaining active route.",
     );
   } else {
     const before = await snapshot(source);

@@ -569,6 +569,7 @@ paths:
         "404": { $ref: "#/components/responses/Status404" }
     post:
       summary: Subscribe the controlled receiver as the owner
+      description: An organization can have up to 16 active subscriptions and 64 endpoint records including retired endpoints. At the inventory cap, creation returns 409 with error endpoint_inventory_limit. Retirement remains available and retains history.
       security:
         - Session: []
       responses:

@@ -26,12 +26,15 @@ export async function subscribeEndpoint(
 ) {
   return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return;
-    const endpoints = await tx.query(
-      "SELECT 1 FROM endpoints WHERE organization_id=$1 AND retired_at IS NULL LIMIT $2",
-      [org, tenantLimits.subscriptions],
+    const endpoints = await tx.query<{ active: boolean }>(
+      "SELECT retired_at IS NULL AS active FROM endpoints WHERE organization_id=$1 LIMIT $2",
+      [org, tenantLimits.retainedEndpoints],
     );
+    if (endpoints.rows.length >= tenantLimits.retainedEndpoints)
+      return "inventory_limit" as const;
     if (
-      endpoints.rows.length >= tenantLimits.subscriptions ||
+      endpoints.rows.filter((ep) => ep.active).length >=
+        tenantLimits.subscriptions ||
       !(await subscriptionRoom(tx, org))
     )
       return "limit" as const;

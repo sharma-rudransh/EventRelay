@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 
 export const tenantLimits = {
   subscriptions: 16,
+  retainedEndpoints: 64,
   eventsPerMinute: 60,
   activeDeliveries: 64,
 };
