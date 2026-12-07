@@ -670,6 +670,108 @@ paths:
                   type: boolean
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/endpoints/{id}/verification:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+    get:
+      summary: Read an endpoint's proposed receiver and proof status as its organization owner
+      security: [{ Session: [] }]
+      responses:
+        "200":
+          description: Candidate metadata, or null if no challenge has been issued. Never includes the proof.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidate]
+                properties:
+                  candidate:
+                    type: object
+                    nullable: true
+                    required: [id, url, state, expiresAt, verifiedAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      url: { type: string, format: uri }
+                      state:
+                        {
+                          type: string,
+                          enum: [pending, attempted, verified, expired],
+                        }
+                      expiresAt: { type: string, format: date-time }
+                      verifiedAt:
+                        { type: string, format: date-time, nullable: true }
+        "401": { $ref: "#/components/responses/Status401" }
+        "404": { $ref: "#/components/responses/Status404" }
+    post:
+      summary: Issue a ten-minute proof for a proposed HTTPS URL without changing routing
+      security: [{ Session: [] }]
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url: { type: string, format: uri, maxLength: 2048 }
+      responses:
+        "201":
+          description: Install this one-time value at the exact candidate path before checking.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, url, proof, expiresAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  url: { type: string, format: uri }
+                  proof: { type: string }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Status400" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "403": { $ref: "#/components/responses/Status403" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "429": { $ref: "#/components/responses/Status429" }
+  /v1/organizations/{org}/endpoints/{id}/verification/{challenge}/check:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+      - {
+          name: challenge,
+          in: path,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    post:
+      summary: Check ownership via a bounded HTTPS GET; no event payload is sent
+      description: A 429 from this check does not consume the challenge; honor Retry-After and retry if still pending. A 409 challenge_spent means finalization was refused after the probe; issue and install a fresh challenge.
+      security: [{ Session: [] }]
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+      responses:
+        "200":
+          description: The candidate was verified and remains inactive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, state]
+                properties:
+                  id: { type: string, format: uuid }
+                  state: { type: string, enum: [verified] }
+        "401": { $ref: "#/components/responses/Status401" }
+        "403": { $ref: "#/components/responses/Status403" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "409": { $ref: "#/components/responses/Status409" }
+        "422":
+          {
+            description: Receiver proof failed. No response body or destination diagnostics are disclosed.,
+          }
+        "429": { $ref: "#/components/responses/Status429" }
   /v1/organizations/{org}/endpoints/{id}/subscriptions:
     parameters:
       - $ref: "#/components/parameters/org"
