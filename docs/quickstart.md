@@ -1,0 +1,62 @@
+# Publish your first webhook
+
+## Run the disposable demo
+
+From the repository root, with Node 24.20 or later in the 24.x line and Docker Compose v2 running:
+
+```sh
+npm run demo
+```
+
+On Windows PowerShell use `npm.cmd run demo`. Docker needs access to the base images and npm packages on its first build. The demo uses generated credentials, loopback ports and a separate Compose project. It does not require a local `.env`, account or installed npm packages.
+
+Look for **two different HTTP results**: `202` means the API saved the event and its matching delivery; `receiver HTTP 200` means the worker reached the controlled receiver and recorded its response. The demo provisions an owner, organization, `order.created` subscription and scoped keys, publishes the same submission twice, and checks that it produced one event ID and one delivery. The output includes setup time and elapsed time from publish to observing the receiver response. These are walkthrough timings, not capacity measurements. On completion the demo removes its containers, volumes and app image.
+
+Press Ctrl+C to cancel. If the terminal closes during startup, run the **recovery command** printed at startup from the same checkout once Docker is available. Keep `tmp/quickstart` until cleanup finishes: the run record there lets recovery wait for an active build or startup, then prevents another startup for that project. If the wait times out, rerun the command. The demo keeps its original named Docker context; if you use `DOCKER_HOST` directly, restore the same connection settings for recovery. Cleanup checks the daemon ID and removes only the demo project and image. It is safe to rerun on the original daemon.
+
+## Publish on a stack you keep
+
+Start the [local stack](../README.md#run-locally), sign in as an owner and open **Endpoints**. Add an enabled subscription for `order.created` **before** publishing. Under **API keys**, create an `events:publish` key and supply it to your shell as `EVENTRELAY_PUBLISH_KEY`. Keep it out of source files and shell history.
+
+The examples below send [the same JSON](../examples/order-created.json). Pick a submission key **once per intended event**. Both clients use the API's same idempotency namespace: with the same organization, key and content, the first call returns `202` and the next returns `200` with the original event ID. Changing the content while reusing the key returns `409`.
+
+**Node** (PowerShell or POSIX shell):
+
+```sh
+node examples/publish.mjs order-42-created-v1
+```
+
+**curl** (POSIX shell):
+
+```sh
+curl -sS -i http://127.0.0.1:3000/v1/events \
+  -H "Authorization: Bearer $EVENTRELAY_PUBLISH_KEY" \
+  -H "Idempotency-Key: order-42-created-v1" \
+  --json @examples/order-created.json
+```
+
+In PowerShell, use `curl.exe` (8.x) in a single line:
+
+```powershell
+curl.exe -sS -i http://127.0.0.1:3000/v1/events -H "Authorization: Bearer $env:EVENTRELAY_PUBLISH_KEY" -H "Idempotency-Key: order-42-created-v1" --json "@examples/order-created.json"
+```
+
+Open **Events**, select that ID and inspect the delivery attempt for HTTP 200. If there are no deliveries, check the subscription type and whether it was enabled when the event was published. To use a different port, change the curl URL or set `EVENTRELAY_ORIGIN` for Node. On a timeout or `429`, retain the same payload and submission key; respect `Retry-After`. Generate a fresh key only for a distinct event.
+
+## Verify on the receiving side
+
+The [Node receiver](../examples/receiver.mjs) is an independent example using only Node's built-in modules. Run its HTTP contract check without Docker:
+
+```sh
+node --test examples/receiver.test.mjs
+```
+
+The check sends a request signed by the real worker signing helper. The receiver verifies the HMAC on **the original bytes** before parsing JSON. A wrong key, changed bytes or a correctly signed but stale timestamp returns `401` and makes no inbox entry. Two valid requests with the same delivery ID both return `200` but insert only one inbox entry. The SQLite primary key enforces that rule; for a different local business effect, commit the receipt and effect in the same transaction.
+
+To run the sample as a listener, set `WEBHOOK_SIGNING_KEY` to a **test** 32-byte hex secret shared with your fixture. From the repository root, create the ignored `tmp` directory if needed, then run:
+
+```sh
+node examples/receiver.mjs tmp/inbox.sqlite
+```
+
+It listens on `127.0.0.1:4100/webhooks` and keeps its inbox across restarts. The Compose demo still delivers to its built-in receiver; registering your own HTTPS URL is a later milestone.

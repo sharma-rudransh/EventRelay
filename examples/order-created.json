@@ -1,0 +1,1 @@
+{ "type": "order.created", "data": { "orderId": "order-42" } }
