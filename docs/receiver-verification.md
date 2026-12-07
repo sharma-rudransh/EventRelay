@@ -45,7 +45,7 @@ Remove the temporary proof from the receiver after confirmation. A generic HTTP 
 
 Each challenge allows one check. Four verification slots are shared per API process. On the check route, `429 verification_busy` (all slots occupied) or `429 admission_busy` (write contention) means **this request did not spend the challenge**. Honor `Retry-After` and retry the same ID if it is still pending and unexpired.
 
-`409 challenge_spent` means the receiver returned the correct proof, but contention prevented saving it. That check is over. Issue and install a fresh challenge rather than retrying the old one. A failed proof (`422`) also requires a fresh challenge. Issuance is limited to once per minute per endpoint.
+`409 challenge_spent` means the receiver returned the correct proof, but contention prevented saving it. That check is over. Issue and install a fresh challenge rather than retrying the old one. A failed proof (`422`) also requires a fresh challenge. A premature connection close, an unsupported protocol switch, or the four-second deadline ends the check and releases its slot. Issuance is limited to once per minute per endpoint.
 
 If the response was lost, read `base` and compare the candidate ID: `verified` means the check succeeded; `pending` means the challenge has not been claimed; `attempted` means it was claimed and may still be finishing. Reading status does not take the tenant's publish lock. A successful result records ownership at check time, not permanent reachability.
 

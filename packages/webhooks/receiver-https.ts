@@ -68,12 +68,23 @@ export async function readReceiverProof(
   if (!url) throw new Error("receiver unavailable");
   const resolver = new Resolver({ timeout: 1500, tries: 1 });
   const controller = new AbortController();
+  const deadline = Promise.withResolvers<never>();
   const timer = setTimeout(() => {
+    // Cancellation cleans up the transport; it need not deliver another event.
+    deadline.reject(new Error("verification deadline"));
     controller.abort();
     resolver.cancel();
   }, 4000);
   try {
-    const addresses = await resolver.resolve4(url.hostname + ".");
+    return await Promise.race([deadline.promise, read(url)]);
+  } catch {
+    throw new Error("receiver unavailable");
+  } finally {
+    clearTimeout(timer);
+  }
+
+  async function read(target: URL): Promise<Buffer> {
+    const addresses = await resolver.resolve4(target.hostname + ".");
     if (
       controller.signal.aborted ||
       !addresses.length ||
@@ -88,13 +99,13 @@ export async function readReceiverProof(
           hostname: addresses[0],
           family: 4,
           port: 443,
-          servername: url.hostname,
+          servername: target.hostname,
           rejectUnauthorized: true,
           minVersion: "TLSv1.2",
           agent: new https.Agent({ keepAlive: false, proxyEnv: {} }),
-          path: url.pathname,
+          path: target.pathname,
           method: "GET",
-          headers: { Host: url.hostname, Accept: "text/plain" },
+          headers: { Host: target.hostname, Accept: "text/plain" },
           maxHeaderSize: 8192,
           signal: controller.signal,
         },
@@ -106,6 +117,7 @@ export async function readReceiverProof(
             req.destroy();
           };
           res.on("error", reject);
+          res.once("close", () => reject(new Error("response closed")));
           if (
             res.statusCode !== 200 ||
             res.headers["content-encoding"] ||
@@ -126,11 +138,12 @@ export async function readReceiverProof(
         },
       );
       req.on("error", reject);
+      req.once("close", () => reject(new Error("request closed")));
+      req.once("upgrade", (_response, socket) => {
+        socket.destroy();
+        reject(new Error("unsupported response"));
+      });
       req.end();
     });
-  } catch {
-    throw new Error("receiver unavailable");
-  } finally {
-    clearTimeout(timer);
   }
 }

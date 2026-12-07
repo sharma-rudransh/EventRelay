@@ -1,4 +1,6 @@
 import { randomUUID, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
+import type { ClientRequest } from "node:http";
 import { Pool } from "pg";
 import request from "supertest";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -253,6 +255,8 @@ it("admits only eligible checks into four shared slots and keeps a refused tenan
   ).body.id;
   const fifth = await endpoint("other.check", other, outsider);
   const { body: retry } = await fifth.issue("fifth").expect(201);
+  const closing = await endpoint("slots.close");
+  const { body: interrupted } = await closing.issue("closed").expect(201);
   const held = [];
   for (let n = 0; n < 4; n++) {
     const ep = await endpoint(`slots.${n}`);
@@ -290,13 +294,26 @@ it("admits only eligible checks into four shared slots and keeps a refused tenan
     expect(
       (await outsider.get(fifth.path).expect(200)).body.candidate.state,
     ).toBe("pending");
+    // Leave exactly one slot free. Model a transport that reports only close:
+    // the API must finish that check and let the other tenant retry immediately.
+    releases[0]();
+    expect(await checks[0]).toBe(200);
+    fixture.dial.mockImplementationOnce(() => {
+      const req = new EventEmitter();
+      return Object.assign(req, {
+        end: () => req.emit("close"),
+      }) as unknown as ClientRequest;
+    });
+    await closing
+      .check(interrupted.id)
+      .expect(422, { error: "receiver_proof_failed" });
+    proof = retry.proof;
+    await fifth.check(retry.id).expect(200);
   } finally {
     for (const unblock of releases) unblock();
     await Promise.all(checks);
   }
   expect(await Promise.all(checks)).toEqual([200, 200, 200, 200]);
-  proof = retry.proof;
-  await fifth.check(retry.id).expect(200);
 }, 12000);
 
 it("reads status through tenant contention and distinguishes refusal before and after the probe", async () => {

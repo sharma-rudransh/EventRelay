@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { localTLS } from "../../../tests/fixtures/https-receiver.ts";
 import {
   readReceiverProof,
@@ -86,3 +86,23 @@ it("ends a partially received response at the total deadline", async () => {
     "receiver unavailable",
   );
 }, 8000);
+
+it("settles at the deadline even without a cancellation event, and never dials a late DNS answer", async () => {
+  const late = Promise.withResolvers<string[]>();
+  const attempts = fixture.dial.mock.calls.length;
+  fixture.dns.mockImplementationOnce(() => late.promise);
+  vi.useFakeTimers();
+  try {
+    const result = expect(
+      readReceiverProof(base + "/proof", hosts),
+    ).rejects.toThrow("receiver unavailable");
+    await vi.advanceTimersByTimeAsync(4000);
+    await result;
+    late.resolve([fixture.address]);
+    await Promise.resolve();
+    expect(fixture.dial.mock.calls).toHaveLength(attempts);
+  } finally {
+    late.resolve([]);
+    vi.useRealTimers();
+  }
+});
