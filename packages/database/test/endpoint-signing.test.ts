@@ -78,6 +78,16 @@ async function endpoint() {
     retire: () => owner.post(`${base}/${id}/retire`).set(header).send({}),
     command: (action: string, expectedRevision: number, agent = owner) =>
       agent.post(path).set(header).send({ action, expectedRevision }),
+    rotation: (
+      action: string,
+      expectedRevision: number,
+      rotationId: string,
+      agent = owner,
+    ) =>
+      agent
+        .post(path)
+        .set(header)
+        .send({ action, expectedRevision, rotationId }),
   };
 }
 function verifies(
@@ -93,9 +103,12 @@ function verifies(
 it("isolates endpoint samples through one-time setup, uncertain replacement, revocation and retirement", async () => {
   const a = await endpoint(),
     b = await endpoint();
-  await owner
-    .get(a.path)
-    .expect(200, { revision: 0, state: "none", changedAt: null });
+  await owner.get(a.path).expect(200, {
+    revision: 0,
+    state: "none",
+    changedAt: null,
+    rotation: null,
+  });
   const issue = await a
     .command("issue", 0)
     .expect(201)
@@ -105,6 +118,7 @@ it("isolates endpoint samples through one-time setup, uncertain replacement, rev
   expect(Object.keys(current.body).sort()).toEqual([
     "changedAt",
     "revision",
+    "rotation",
     "state",
   ]);
   const initial = (await a.command("sample", 1).expect(200)).body;
@@ -178,9 +192,12 @@ it("requires the owner session and mutation header; rejects caller-supplied samp
     .set(header)
     .send({ action: "sample", expectedRevision: 0, body: "custom" })
     .expect(400);
-  await owner
-    .get(a.path)
-    .expect(200, { revision: 0, state: "none", changedAt: null });
+  await owner.get(a.path).expect(200, {
+    revision: 0,
+    state: "none",
+    changedAt: null,
+    rotation: null,
+  });
 });
 it("fails closed on a transplanted envelope while allowing replacement", async () => {
   const a = await endpoint(),
@@ -197,4 +214,122 @@ it("fails closed on a transplanted envelope while allowing replacement", async (
   await a.command("sample", 1).expect(200);
   await b.command("issue", 1).expect(201);
   await b.command("sample", 2).expect(200);
+});
+
+it("prepares and samples a replacement without interrupting the current key, then promotes exactly once", async () => {
+  const a = await endpoint(),
+    b = await endpoint();
+  const old = (await a.command("issue", 0).expect(201)).body.secret;
+  const neighbor = (await b.command("issue", 0).expect(201)).body.secret;
+  const prep = (await a.command("prepare", 1).expect(201)).body;
+  const id = prep.rotationId;
+  await a.command("prepare", 1).expect(409, { error: "rotation_pending" });
+  const metadata = (await owner.get(a.path).expect(200)).body;
+  expect(metadata).toMatchObject({
+    revision: 1,
+    rotation: { id, state: "prepared" },
+  });
+  expect(JSON.stringify(metadata)).not.toContain(prep.secret);
+  const current = (await a.command("sample", 1).expect(200)).body;
+  const candidate = (await a.rotation("sample-prepared", 1, id).expect(200))
+    .body;
+  expect(verifies(current, old)).toBe(true);
+  expect(verifies(candidate, prep.secret)).toBe(true);
+  expect(verifies(current, prep.secret)).toBe(false);
+  expect(verifies(candidate, old)).toBe(false);
+  await b.rotation("promote", 1, id).expect(409);
+  for (const who of [member, stranger]) {
+    await a.command("prepare", 1, who).expect(404);
+    for (const action of ["sample-prepared", "promote", "cancel"])
+      await a.rotation(action, 1, id, who).expect(404);
+  }
+  await a.command("promote", 1).expect(400);
+  await Promise.all([
+    a.rotation("promote", 1, id),
+    a.rotation("promote", 1, id),
+  ]).then(async (results) => {
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    const other = results.find((r) => r.status !== 200)!;
+    expect([409, 429]).toContain(other.status);
+    if (other.status === 429) await a.rotation("promote", 1, id).expect(409);
+  });
+  expect((await owner.get(a.path)).body).toMatchObject({
+    revision: 2,
+    rotation: null,
+  });
+  const after = (await a.command("sample", 2).expect(200)).body;
+  expect(verifies(after, prep.secret)).toBe(true);
+  expect(verifies(after, old)).toBe(false);
+  expect(verifies(after, neighbor)).toBe(false);
+  expect(
+    verifies((await b.command("sample", 1).expect(200)).body, neighbor),
+  ).toBe(true);
+});
+
+it("expires or cancels only the identified candidate and recovers from a lost preparation response", async () => {
+  const a = await endpoint();
+  const old = (await a.command("issue", 0).expect(201)).body.secret;
+  await a.command("prepare", 1).expect(201); // response lost
+  const lost = (await owner.get(a.path)).body.rotation.id;
+  await a.rotation("cancel", 1, lost).expect(200);
+  const next = (await a.command("prepare", 1).expect(201)).body;
+  await a.rotation("cancel", 1, lost).expect(409);
+  await a.rotation("promote", 1, lost).expect(409);
+  await db.query(
+    "UPDATE endpoint_key_rotations SET expires_at=clock_timestamp() WHERE endpoint_id=$1",
+    [a.id],
+  );
+  expect((await owner.get(a.path)).body.rotation.state).toBe("expired");
+  for (const action of ["promote", "sample-prepared"])
+    await a.rotation(action, 1, next.rotationId).expect(409);
+  expect(verifies((await a.command("sample", 1).expect(200)).body, old)).toBe(
+    true,
+  );
+  const fresh = (await a.command("prepare", 1).expect(201)).body;
+  await a.rotation("promote", 1, next.rotationId).expect(409);
+  await a.command("revoke", 1).expect(200);
+  await a.rotation("promote", 1, fresh.rotationId).expect(409);
+  expect((await owner.get(a.path)).body).toMatchObject({
+    state: "revoked",
+    rotation: null,
+  });
+  await a.command("issue", 2).expect(201);
+  await a.command("prepare", 3).expect(201);
+  await a.retire().expect(200);
+  expect(
+    (
+      await db.query(
+        "SELECT 1 FROM endpoint_key_rotations WHERE endpoint_id=$1",
+        [a.id],
+      )
+    ).rowCount,
+  ).toBe(0);
+});
+
+it("rejects an envelope copied from a canceled rotation at the same revision without disturbing the current key", async () => {
+  const a = await endpoint();
+  const current = (await a.command("issue", 0).expect(201)).body.secret;
+  const first = (await a.command("prepare", 1).expect(201)).body;
+  const copy = (
+    await db.query(
+      "SELECT sealed FROM endpoint_key_rotations WHERE endpoint_id=$1",
+      [a.id],
+    )
+  ).rows[0].sealed;
+  await a.rotation("cancel", 1, first.rotationId).expect(200);
+  const replacement = (await a.command("prepare", 1).expect(201)).body;
+  await db.query(
+    "UPDATE endpoint_key_rotations SET sealed=$2 WHERE endpoint_id=$1",
+    [a.id, copy],
+  );
+  for (const action of ["sample-prepared", "promote"])
+    await a
+      .rotation(action, 1, replacement.rotationId)
+      .expect(503, { error: "signing_key_unavailable" });
+  expect(
+    verifies((await a.command("sample", 1).expect(200)).body, current),
+  ).toBe(true);
+  await a.command("issue", 1).expect(201);
+  expect((await owner.get(a.path)).body.rotation).toBeNull();
+  await a.rotation("promote", 1, replacement.rotationId).expect(409);
 });

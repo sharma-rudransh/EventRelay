@@ -12,9 +12,27 @@ To change wrapping keys, prepend a new `id:value` to the comma-separated list, k
 
 Use your owner session at `/v1/organizations/{org}/endpoints/{id}/signing-key`. Send `X-EventRelay-Request: 1` and JSON for each POST.
 
-1. **GET** returns `{revision, state, changedAt}`. A new endpoint starts at revision `0`, state `none`. Reads never reveal the secret.
+1. **GET** returns `{revision, state, changedAt, rotation}`. A new endpoint starts at revision `0`, state `none`, with `rotation: null`. Reads never reveal the secret.
 2. **POST** `{"action":"issue","expectedRevision":0}`. Save the `secret` from the `201` response in the receiver's secret store. Decode the hex to 32 bytes before verifying signatures. This is the only reveal.
 3. **POST** `{"action":"sample","expectedRevision":1}`. Feed the returned headers and the **exact UTF-8 bytes of the `body` string** to your verifier. Use it within five minutes. This signs only a fixed synthetic body and does not enqueue a delivery.
 4. To replace a staged key, issue again with the current revision. Install the newly returned secret. To disable further sample signing, post `{"action":"revoke","expectedRevision":2}` using the actual current revision. Revocation erases the stored envelope. Previously generated samples remain cryptographically valid for their timestamp window to anyone still trusting the old key; remove old secrets from your verifier.
 
 **Lost setup response:** GET metadata first. If the revision advanced, the secret cannot be retrieved. Confirm you still intend to replace that revision (coordinate with other owners), then issue again. If it did not advance, retry the original request. A stale revision receives `409` and cannot silently replace another owner's key. Retiring the endpoint removes its staged key.
+
+## Rotate without replacing a working key during setup
+
+Use this workflow instead of `issue` for a planned cutover. Start from the current revision returned by GET (here, `7`). Use the same URL, session and mutation header as above.
+
+| POST body                                                               | What to do with the result                                                                                                                                          |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"action":"prepare","expectedRevision":7}`                             | Save the one-time `secret`, `rotationId` and `expiresAt`. The current key still signs normal samples. Only one preparation can be pending at a time.                |
+| `{"action":"sample-prepared","expectedRevision":7,"rotationId":"<id>"}` | Verify this sample locally with the new key. It reports the prospective revision `8`. Keep the old verifier key installed while setting up the new one.             |
+| `{"action":"promote","expectedRevision":7,"rotationId":"<id>"}`         | Switch the endpoint to the prepared key. New normal samples use revision `8`; confirm one verifies with the new secret, then remove the old one from your verifier. |
+
+A preparation expires after **15 minutes**. After that deadline it cannot sign a new sample or be promoted. The current key keeps working. Expiry applies to the candidate, not to the receiver's local key store. The expired envelope occupies at most one slot until canceled, overwritten or removed with the current key.
+
+- **Lost prepare response:** GET exposes the pending ID but never its secret. Coordinate with other owners before canceling that exact ID (`cancel`, `expectedRevision`, `rotationId`); prepare again, or wait for expiry. A delayed cancellation cannot discard a newer candidate.
+- **Lost promotion response:** GET the current revision and verify a fresh normal sample against the secret you installed. If the same ID is still prepared at the original revision, retry that promotion. A higher revision alone does not identify which key won.
+- **Emergency:** `revoke` clears both envelopes immediately for future signing; `issue` replaces the current key immediately and discards any candidate. Remove revoked secrets from your receiver, too. EventRelay cannot recall samples already signed.
+
+This flow rotates setup keys only. It makes no outbound request and does not change which URL receives queued deliveries.

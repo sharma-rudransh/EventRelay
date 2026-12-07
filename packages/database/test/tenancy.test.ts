@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { Pool } from "pg";
 import request from "supertest";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createApp } from "../../../apps/api/src/app.ts";
@@ -6,19 +7,23 @@ import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
 import { saveEvent } from "../src/records.ts";
 
-const pool = createPool();
+const schema = "tenancy_" + randomUUID().replaceAll("-", "");
+const admin = createPool();
+const pool = new Pool({
+  options: "-c search_path=" + schema,
+  max: 5,
+  connectionTimeoutMillis: 5000,
+});
 const origin = "http://127.0.0.1:3000";
 const app = createApp(pool, origin, randomBytes(32).toString("hex"), {
   allowSignup: true,
 });
 const accounts = new Map<string, ReturnType<typeof request.agent>>();
-const emails: string[] = [];
 let owner: string;
 let ownerAccount: Awaited<ReturnType<typeof register>>;
 let outsider: string;
 let member: string;
 const header = { "X-EventRelay-Request": "1" };
-const organizations: string[] = [];
 
 function client(user: string | null) {
   if (!user) return request(app);
@@ -30,7 +35,6 @@ function client(user: string | null) {
 async function register() {
   const email = `test-${randomUUID()}@example.test`;
   const password = randomBytes(32).toString("hex");
-  emails.push(email);
   const agent = request.agent(app);
   const signup = await agent
     .post("/api/auth/sign-up/email")
@@ -49,11 +53,11 @@ async function newOrg(user: string) {
     .send({ name: "Test org" })
     .expect(201);
   const id: string = result.body.id;
-  organizations.push(id);
   return id;
 }
 
 beforeAll(async () => {
+  await admin.query("CREATE SCHEMA " + schema);
   await migrate(pool);
   ownerAccount = await register();
   owner = ownerAccount.id;
@@ -61,23 +65,11 @@ beforeAll(async () => {
   member = (await register()).id;
 });
 afterAll(async () => {
+  await pool.end();
   try {
-    await pool.query(
-      "DELETE FROM events WHERE organization_id = ANY($1::uuid[])",
-      [organizations],
-    );
-    await pool.query(
-      "DELETE FROM endpoints WHERE organization_id = ANY($1::uuid[])",
-      [organizations],
-    );
-    await pool.query("DELETE FROM organizations WHERE id = ANY($1::uuid[])", [
-      organizations,
-    ]);
-    await pool.query('DELETE FROM "user" WHERE email = ANY($1::text[])', [
-      emails,
-    ]);
+    await admin.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
   } finally {
-    await pool.end();
+    await admin.end();
   }
 });
 
