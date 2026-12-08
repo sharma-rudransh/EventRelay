@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { labResult } from "./lab-result";
 import { ApiKeys } from "./api-keys";
+import { DeliveryInbox } from "./delivery-inbox";
 import { RetirementReceipt, type Receipt } from "./retirement-receipt";
 import { SendEvent, type SubmissionRecovery } from "./send-event";
 import {
@@ -13,6 +14,7 @@ import {
   ChevronRight,
   CircleGauge,
   FlaskConical,
+  Inbox,
   KeyRound,
   List,
   LogOut,
@@ -48,6 +50,7 @@ import {
 const sections = [
   ["Overview", CircleGauge],
   ["Events", List],
+  ["Inbox", Inbox],
   ["Endpoints", Webhook],
   ["Failure Lab", FlaskConical],
   ["API keys", KeyRound],
@@ -110,6 +113,11 @@ export function Workspace({
     [endpoint, setEndpoint] = useState(""),
     [scenario, setScenario] = useState("retry_once");
   const root = "/v1/organizations/" + org.id;
+  const [inboxDelivery, setInboxDelivery] = useState("");
+  const inboxBack = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (inboxDelivery) inboxBack.current?.focus();
+  }, [inboxDelivery]);
   const [retirement, setRetirement] = useState<{
     id: string;
     receipt: Receipt;
@@ -245,6 +253,7 @@ export function Workspace({
   }
   function go(v: Section) {
     setView(v);
+    setInboxDelivery("");
     if (v === "Failure Lab") setEvent(labEvent);
     setError("");
   }
@@ -265,6 +274,10 @@ export function Workspace({
   const attention =
     events.find((e) => e.dead > 0) ?? events.find((e) => e.active > 0);
   function inspector() {
+    const deliveries =
+      view === "Inbox"
+        ? detail?.deliveries.filter((d) => d.id === inboxDelivery)
+        : detail?.deliveries;
     return (
       <section className="panel">
         <div className="panel-head">
@@ -292,16 +305,18 @@ export function Workspace({
             {detail.deliveries.length === 0 && (
               <p className="empty">This event had no matching subscriptions.</p>
             )}
-            {detail.deliveries.map((d) => (
+            {deliveries?.map((d) => (
               <div className="delivery" key={d.id}>
                 <div className="flexrow">
                   <b>
-                    Delivery <code>{shortId(d.id)}</code>
+                    Delivery{" "}
+                    <code>{view === "Inbox" ? d.id : shortId(d.id)}</code>
                   </b>
                   <Badge state={d.state} />
                 </div>
                 <p className="muted">
-                  Endpoint {shortId(d.endpoint)} · {d.count} attempts
+                  Endpoint {view === "Inbox" ? d.endpoint : shortId(d.endpoint)}{" "}
+                  · {d.count} attempts
                 </p>
                 {detail.lab_scenario && (
                   <p aria-live="polite">
@@ -516,7 +531,13 @@ export function Workspace({
       <div className="body">
         <main id="main">
           <header className="page-title">
-            <h1>{view === "Overview" ? "Delivery overview" : view}</h1>
+            <h1>
+              {view === "Overview"
+                ? "Delivery overview"
+                : view === "Inbox"
+                  ? "Delivery inbox"
+                  : view}
+            </h1>
             <span
               className={"connection " + (offline ? "off" : "")}
               role="status"
@@ -767,6 +788,34 @@ export function Workspace({
               {activity()}
               {(events.length > 0 || detail) && inspector()}
             </div>
+          )}
+          {view === "Inbox" && (
+            <>
+              <DeliveryInbox
+                root={root}
+                inspecting={!!inboxDelivery}
+                resetSession={resetSession}
+                inspect={(item) => {
+                  setEvent(item.eventId);
+                  setInboxDelivery(item.id);
+                  setError("");
+                }}
+              />
+              {inboxDelivery && (
+                <>
+                  <button
+                    ref={inboxBack}
+                    onClick={() => {
+                      setInboxDelivery("");
+                      setError("");
+                    }}
+                  >
+                    Back to results
+                  </button>
+                  {inspector()}
+                </>
+              )}
+            </>
           )}
           {view === "API keys" && owner && (
             <ApiKeys root={root} offline={offline} />

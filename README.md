@@ -79,6 +79,8 @@ In **Failure Lab**, select an active endpoint and run **Temporary failure**. Wit
 
 To run the browser checks against a disposable running stack, run `npx playwright install chromium` and `npm run test:browser`. The tests create accounts, organizations and deliveries. Set `PLAYWRIGHT_BASE_URL` if the API uses a different origin, or `PLAYWRIGHT_CHANNEL=chrome` to use an installed Chrome browser.
 
+To verify delivery inbox recovery, run `npm run build:dashboard` and `npm run test:inbox` with the same PostgreSQL settings as `npm run test:db`. This browser check starts its own loopback API and receiver, uses an isolated database schema, and removes it afterward.
+
 An application-only downgrade across migration 005 is unsupported: pre-005 workers cannot process scheduled retries. Prefer a forward fix. If a downgrade across that boundary is unavoidable, stop publishers and workers and plan a coordinated restore of matching application code and a verified pre-upgrade database backup. A restore can discard newer events and attempt history; reconcile those changes before restarting traffic.
 
 During a rollback across migration 007, keep event publishing stopped while an older publisher is deployed. That publisher ignores saved subscription pauses and can create deliveries for disabled endpoints. Resume publishing after a compatible version is running and the owner has checked the paused subscriptions. Any deliveries already created keep their destination.
@@ -174,6 +176,8 @@ A claim already in flight can finish after the two hours if its lease is still l
 Each item includes the delivery and event IDs, current state, attempt count, most recent attempt outcome and HTTP status, and the next scheduled retry time. A null HTTP status means no response status was recorded for that attempt. Use the returned `eventId` with `GET /v1/organizations/:org/dashboard?event=<eventId>` for the inspector, even outside the latest 24 events. Search pages contain metadata only. Pages default to 25 items (`limit=1`–`100`); pass `nextCursor` as `after` with the same filters until it is null. Start again from the first page to see new arrivals or changed states.
 
 Each API instance admits two delivery searches at a time so searches cannot occupy all five API database connections. If you receive `429 delivery_search_busy`, wait for `Retry-After` (one second), then request the same page.
+
+In the dashboard, open **Inbox** to find deliveries beyond the 24 recent events. It opens on dead letters. Choose **Scheduled retries** to see the latest result and next retry time, or **All statuses** to look up a delivery after it succeeds. Choose **Search** to apply filters; time filters use event creation time in your local time zone, including the start and excluding the end. Open a result to inspect that delivery’s attempts. An owner can replay an eligible dead letter from the inspector. **Back to results** refreshes the same page and filters, so a recovered delivery leaves the dead-letter list.
 
 To replay a dead letter, an organization owner sends `POST /v1/organizations/:org/deliveries/:id/replay` with their session cookie, `X-EventRelay-Request: 1`, and a JSON body such as `{"afterAttempt":3}`. Use the last attempt number from the delivery history when making the replay decision. Missing or invalid attempt numbers return `400`. A new replay returns `202`, keeps the IDs and history, and starts a fresh two-hour window.
 

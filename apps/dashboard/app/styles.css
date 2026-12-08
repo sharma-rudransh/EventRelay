@@ -893,6 +893,32 @@ summary:focus-visible {
   background: var(--selected);
   box-shadow: inset 3px 0 var(--accent);
 }
+.inbox-filters,
+.inbox-paging {
+  padding: 14px 20px;
+}
+.inbox-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.inbox-fields label {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.panel .inbox-filters details {
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+}
+.inbox-filters details .inbox-fields {
+  margin-top: 10px;
+}
+.delivery .flexrow b,
+.delivery .muted {
+  overflow-wrap: anywhere;
+}
 .event-identity,
 .endpoint span:nth-child(2) {
   flex: 1;

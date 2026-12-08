@@ -45,10 +45,17 @@ export type Snapshot = {
 export class ApiError extends Error {
   status: number;
   code?: string;
-  constructor(status: number, message: string, code?: string) {
+  retryAfterSeconds?: number;
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    retryAfterSeconds?: number,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 async function request(
@@ -82,6 +89,7 @@ async function request(
       result.message ??
         String(result.error ?? response.statusText).replaceAll("_", " "),
       result.code ?? result.error,
+      Number(response.headers.get("Retry-After")) || undefined,
     );
   }
   return response;
