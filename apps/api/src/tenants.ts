@@ -8,6 +8,7 @@ import {
 import type { Pool } from "pg";
 import { mountReceiverVerification } from "./receiver-verification.ts";
 import { mountEndpointSigning } from "./endpoint-signing.ts";
+import { mountDeliveryHistory } from "./delivery-history.ts";
 import {
   dashboard,
   setEndpointEnabled,
@@ -166,12 +167,16 @@ export function tenantRoutes(
     res.json(event);
   });
 
-  router.use("/organizations", async (req, res, next) => {
+  async function requireSession(req: Request, res: Response) {
     const user = await sessionUser(req, res);
-    if (!user) {
-      res.status(401).json({ error: "session_required" });
-      return;
-    }
+    if (!user) res.status(401).json({ error: "session_required" });
+    return user;
+  }
+  // Search admission must precede even the session's database lookup.
+  mountDeliveryHistory(router, db, requireSession);
+  router.use("/organizations", async (req, res, next) => {
+    const user = await requireSession(req, res);
+    if (!user) return;
     // A cross-origin HTML form cannot set this header. The API is same-origin.
     if (
       !["GET", "HEAD"].includes(req.method) &&
