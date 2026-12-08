@@ -1038,6 +1038,71 @@ paths:
                     - reject
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/org"
+    get:
+      summary: Search delivery history as an organization member
+      description: >-
+        Lists delivery metadata, newest event first, then descending event ID and delivery ID.
+        Filters are combined. Each page reads current state, not a frozen snapshot.
+        Unknown or repeated parameters are rejected.
+      security:
+        - Session: []
+      parameters:
+        - name: deliveryId
+          in: query
+          description: Exact delivery ID. An unrecognized ID in a visible organization returns an empty page.
+          schema: { type: string, format: uuid }
+        - name: endpointId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/DeliveryState" }
+        - name: eventType
+          in: query
+          description: Exact event type, case sensitive.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: from
+          in: query
+          description: Inclusive event creation time in UTC (Z), up to six fractional digits.
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          description: Exclusive event creation time in UTC (Z), strictly after from when both are supplied.
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: after
+          in: query
+          description: Use nextCursor from the previous page with the same organization and filters.
+          schema: { type: string, maxLength: 256 }
+      responses:
+        "200":
+          description: Matching deliveries; null nextCursor means the last page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    {
+                      type: array,
+                      maxItems: 100,
+                      items: { $ref: "#/components/schemas/DeliverySummary" },
+                    }
+                  nextCursor: { type: string, nullable: true }
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /v1/organizations/{org}/deliveries/{id}/replay:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -1290,6 +1355,51 @@ components:
         - delivered
         - dead_letter
         - canceled
+    DeliverySummary:
+      type: object
+      required:
+        [
+          id,
+          endpointId,
+          eventId,
+          eventType,
+          eventCreatedAt,
+          state,
+          attemptCount,
+          lastAttempt,
+          nextAttemptAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        endpointId: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        eventType: { type: string }
+        eventCreatedAt: { type: string, format: date-time }
+        state: { $ref: "#/components/schemas/DeliveryState" }
+        attemptCount: { type: integer, minimum: 0 }
+        lastAttempt:
+          type: object
+          nullable: true
+          required: [number, outcome, httpStatus]
+          properties:
+            number: { type: integer, minimum: 1 }
+            outcome:
+              {
+                type: string,
+                nullable: true,
+                description: Null while the attempt is in progress.,
+              }
+            httpStatus:
+              {
+                type: integer,
+                nullable: true,
+                description: Null when no HTTP status has been recorded for this attempt.,
+              }
+        nextAttemptAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Scheduled retry time; null unless the delivery is waiting to retry.
     EndpointSummary:
       type: object
       required: [id, enabled, retiredAt, revision, types]
