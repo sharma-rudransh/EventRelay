@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Pool } from "pg";
+import { admissionTransaction, lockTenant } from "./admission.ts";
 
 export type KeyScope = "events:read" | "events:publish";
 
@@ -65,15 +66,20 @@ export async function issueKey(
   name: string,
   scope: KeyScope,
 ) {
-  const token = "er_" + randomBytes(32).toString("base64url");
-  const result = await db.query<{ id: string }>(
-    `INSERT INTO api_keys (organization_id, name, scope, token_hash)
+  return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
+    if (!(await lockTenant(tx, org, owner))) return null;
+    // Recheck ownership in the INSERT's fresh snapshot while holding the same
+    // lock as offboarding. A successful removal cannot miss an uncommitted key.
+    const token = "er_" + randomBytes(32).toString("base64url");
+    const result = await tx.query<{ id: string }>(
+      `INSERT INTO api_keys (organization_id, name, scope, token_hash)
      SELECT organization_id, $3, $4, $5 FROM memberships
      WHERE organization_id = $1 AND user_id = $2 AND role = 'owner' RETURNING id`,
-    [org, owner, name, scope, digest(token)],
-  );
-  const row = result.rows.at(0);
-  return row ? { id: row.id, token, scope } : null;
+      [org, owner, name, scope, digest(token)],
+    );
+    const row = result.rows.at(0);
+    return row ? { id: row.id, token, scope } : null;
+  });
 }
 
 export async function revokeKey(

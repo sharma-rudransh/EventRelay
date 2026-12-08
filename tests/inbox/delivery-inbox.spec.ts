@@ -55,8 +55,12 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       path: string,
       data: object,
       status: number,
+      extraHeaders: Record<string, string> = {},
     ) => {
-      const r = await client.post(origin + path, { headers, data });
+      const r = await client.post(origin + path, {
+        headers: { ...headers, ...extraHeaders },
+        data,
+      });
       expect(r.status()).toBe(status);
       return r.json();
     };
@@ -87,7 +91,11 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       201,
     );
     const root = `${orgs}/${org}`;
-    await post(page.request, root + "/members", { userId: user.id }, 201);
+    const roster = await page.request.get(origin + root + "/members");
+    expect(roster.status()).toBe(200);
+    await post(page.request, root + "/members", { userId: user.id }, 201, {
+      "X-EventRelay-Roster-Version": (await roster.json()).version,
+    });
     for (const type of ["invoice.closed", "invoice.closed", "invoice.new"]) {
       await post(page.request, root + "/endpoints", { type }, 201);
     }

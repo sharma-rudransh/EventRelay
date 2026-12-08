@@ -58,6 +58,14 @@ async function newOrg(user: string) {
   return id;
 }
 
+const versionHeader = "X-EventRelay-Roster-Version";
+async function rosterVersion(org: string, actor = owner): Promise<string> {
+  const page = await client(actor)
+    .get(`/v1/organizations/${org}/members`)
+    .expect(200);
+  return page.body.version;
+}
+
 beforeAll(async () => {
   await admin.query("CREATE SCHEMA " + schema);
   await migrate(pool);
@@ -188,11 +196,13 @@ it("restricts organization visibility and membership administration", async () =
   const org = await newOrg(owner);
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: randomUUID() })
     .expect(404);
   await client(outsider)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, randomUUID())
     .set(header)
     .send({ userId: outsider })
     .expect(404);
@@ -200,6 +210,7 @@ it("restricts organization visibility and membership administration", async () =
   expect(invisible.body).toEqual([]);
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -250,6 +261,7 @@ it("keeps key administration private to the target organization's owner", async 
   const path = `/v1/organizations/${org}/keys`;
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -323,6 +335,7 @@ it("publishes from an owner session with normal fan-out, duplicate handling and 
       .set("X-EventRelay-Expected-User", user ?? owner);
   await client(owner)
     .post(`${root}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -632,10 +645,18 @@ it("offboards only the selected membership and audits committed changes without 
     other = await newOrg(member);
   const root = `/v1/organizations/${org}`,
     roster = root + "/members";
+  let version = await rosterVersion(org);
   const add = () =>
-    client(owner).post(roster).set(header).send({ userId: member });
+    client(owner)
+      .post(roster)
+      .set(header)
+      .set(versionHeader, version)
+      .send({ userId: member });
   const remove = (actor: string | null) =>
-    client(actor).delete(`${roster}/${member}`).set(header);
+    client(actor)
+      .delete(`${roster}/${member}`)
+      .set(header)
+      .set(versionHeader, version);
   const event = await saveEvent(pool, org, "team.test", {});
   const { body: key } = await client(owner)
     .post(root + "/keys")
@@ -647,6 +668,7 @@ it("offboards only the selected membership and audits committed changes without 
       .get(`/v1/events/${event}`)
       .set("Authorization", "Bearer " + key.token);
   await add().expect(201);
+  version = await rosterVersion(org);
   await add().expect(404);
   await client(null).get(roster).expect(401);
   await remove(null).expect(401);
@@ -655,6 +677,7 @@ it("offboards only the selected membership and audits committed changes without 
     await remove(actor).expect(404);
     await client(actor)
       .post(roster)
+      .set(versionHeader, version)
       .set(header)
       .send({ userId: outsider })
       .expect(404);
@@ -687,6 +710,7 @@ it("offboards only the selected membership and audits committed changes without 
     .get("/v1/organizations")
     .expect(200);
   expect(orgs.map((o: { id: string }) => o.id)).not.toContain(org);
+  version = await rosterVersion(org);
   await remove(owner).expect(404);
   await sharedRead().expect(200);
   await client(owner).delete(`${root}/keys/${key.id}`).set(header).expect(204);
@@ -722,7 +746,17 @@ it("offboards only the selected membership and audits committed changes without 
 
 it("rolls back membership and founder changes when audit storage rejects a write", async () => {
   const org = await newOrg(owner);
-  expect(await changeMember(pool, org, owner, member, "added")).toBe(201);
+  expect(
+    await changeMember(
+      pool,
+      org,
+      owner,
+      member,
+      "added",
+      await rosterVersion(org),
+    ),
+  ).toBe(201);
+  const version = await rosterVersion(org);
   const name = randomUUID();
   // Inject a failure only in this suite's schema, after existing audit rows.
   await pool.query(
@@ -730,10 +764,10 @@ it("rolls back membership and founder changes when audit storage rejects a write
   );
   try {
     await expect(
-      changeMember(pool, org, owner, member, "removed"),
+      changeMember(pool, org, owner, member, "removed", version),
     ).rejects.toMatchObject({ code: "23514" });
     await expect(
-      changeMember(pool, org, owner, outsider, "added"),
+      changeMember(pool, org, owner, outsider, "added", version),
     ).rejects.toMatchObject({ code: "23514" });
     await expect(createOrganization(pool, name, owner)).rejects.toMatchObject({
       code: "23514",
@@ -753,6 +787,7 @@ it("rolls back membership and founder changes when audit storage rejects a write
   expect(body.items.map((m: { userId: string }) => m.userId).sort()).toEqual(
     [owner, member].sort(),
   );
+  expect(body.version).toBe(version);
   expect(
     (
       await pool.query(
@@ -761,6 +796,109 @@ it("rolls back membership and founder changes when audit storage rejects a write
       )
     ).rowCount,
   ).toBe(2);
+});
+
+it("rejects delayed add and remove retries even after the roster looks the same again", async () => {
+  const org = await newOrg(owner);
+  const path = `/v1/organizations/${org}/members`;
+  const add = (version: string) =>
+    client(owner)
+      .post(path)
+      .set(header)
+      .set(versionHeader, version)
+      .send({ userId: member });
+  const remove = (version: string) =>
+    client(owner)
+      .delete(`${path}/${member}`)
+      .set(header)
+      .set(versionHeader, version);
+  await client(owner)
+    .post(path)
+    .set(header)
+    .send({ userId: member })
+    .expect(428);
+  await client(owner).delete(`${path}/${member}`).set(header).expect(428);
+  await add("not-a-version").expect(400);
+  const initial = await rosterVersion(org);
+  await add(initial).expect(201); // Treat this response as lost.
+  const granted = await rosterVersion(org);
+  await remove(granted).expect(204);
+  await add(initial).expect(412, { error: "roster_changed" });
+  await client(member).get(`/v1/organizations/${org}/dashboard`).expect(404);
+  await add(await rosterVersion(org)).expect(201); // A new, intentional grant.
+  await remove(granted).expect(412, { error: "roster_changed" });
+  await client(member).get(`/v1/organizations/${org}/dashboard`).expect(200);
+  expect(
+    (
+      await pool.query(
+        "SELECT id FROM membership_audit WHERE organization_id=$1",
+        [org],
+      )
+    ).rowCount,
+  ).toBe(4);
+});
+
+it("orders in-flight key issuance and owner removal before the post-removal inventory", async () => {
+  const org = await newOrg(owner);
+  await pool.query("INSERT INTO memberships VALUES ($1,$2,'owner')", [
+    org,
+    outsider,
+  ]);
+  const root = `/v1/organizations/${org}`;
+  const version = await rosterVersion(org);
+  const issue = () =>
+    client(outsider)
+      .post(root + "/keys")
+      .set(header)
+      .send({ name: "Shared", scope: "events:read" });
+  const remove = () =>
+    client(owner)
+      .delete(`${root}/members/${outsider}`)
+      .set(header)
+      .set(versionHeader, version);
+  const holder = await pool.connect();
+  const {
+    rows: [{ pid }],
+  } = await holder.query("SELECT pg_backend_pid() AS pid");
+  const waiting = () =>
+    expect
+      .poll(
+        async () =>
+          (
+            await admin.query(
+              "SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+              [pid],
+            )
+          ).rowCount,
+        { timeout: 3000 },
+      )
+      .toBe(1);
+  try {
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE api_keys IN SHARE MODE");
+    const issuing = issue().then((r) => r);
+    await waiting();
+    await remove().expect("Retry-After", "1").expect(429);
+    await holder.query("COMMIT");
+    const key = await issuing;
+    expect(key.status).toBe(201);
+
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE membership_audit IN SHARE MODE");
+    const removing = remove().then((r) => r);
+    await waiting();
+    await issue().expect("Retry-After", "1").expect(429);
+    await holder.query("COMMIT");
+    expect((await removing).status).toBe(204);
+    await issue().expect(404);
+    const list = await client(owner)
+      .get(root + "/keys")
+      .expect(200);
+    expect(list.body.map((k: { id: string }) => k.id)).toEqual([key.body.id]);
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
 });
 
 it("bounds roster pages and checks ownership even for an exhausted cursor", async () => {
@@ -789,7 +927,7 @@ it("bounds roster pages and checks ownership even for an exhausted cursor", asyn
   await client(owner)
     .get(roster)
     .query(end)
-    .expect(200, { items: [], nextAfter: null });
+    .expect(200, { items: [], nextAfter: null, version: first.version });
   await client(outsider).get(roster).query(end).expect(404);
   await client(owner)
     .get(roster)
@@ -805,8 +943,12 @@ it("keeps a last owner when two owners concurrently remove their own memberships
     org,
     outsider,
   ]);
+  let version = await rosterVersion(org);
   const leave = (actor: string) =>
-    client(actor).delete(`${roster}/${actor}`).set(header);
+    client(actor)
+      .delete(`${roster}/${actor}`)
+      .set(header)
+      .set(versionHeader, version);
   const holder = await pool.connect();
   try {
     await holder.query("BEGIN");
@@ -827,12 +969,14 @@ it("keeps a last owner when two owners concurrently remove their own memberships
   for (const [i, r] of responses.entries()) {
     if (r.status === 429) responses[i] = await leave(actors[i]);
   }
-  expect(responses.map((r) => r.status).sort()).toEqual([204, 409]);
-  const remaining = actors[responses.findIndex((r) => r.status === 409)];
+  expect(responses.map((r) => r.status).sort()).toEqual([204, 412]);
+  const remaining = actors[responses.findIndex((r) => r.status === 412)];
+  version = await rosterVersion(org, remaining);
   await leave(remaining).expect(409, { error: "last_owner" });
   const removed = actors.find((a) => a !== remaining)!;
   await client(removed)
     .delete(`${roster}/${remaining}`)
+    .set(versionHeader, version)
     .set(header)
     .expect(404);
   const { body: page } = await client(remaining).get(roster).expect(200);

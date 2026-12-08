@@ -52,6 +52,10 @@ beforeAll(async () => {
   root = `/v1/organizations/${org}`;
   await owner
     .post(root + "/members")
+    .set(
+      "X-EventRelay-Roster-Version",
+      (await owner.get(root + "/members").expect(200)).body.version,
+    )
     .set(header)
     .send({ userId: user })
     .expect(201);

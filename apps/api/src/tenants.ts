@@ -247,21 +247,39 @@ export function tenantRoutes(
     if (!page) res.status(404).json({ error: "not_found" });
     else res.json(page);
   });
+  function rosterVersion(req: Request, res: Response) {
+    const version = req.get("X-EventRelay-Roster-Version");
+    if (!version || !uuid.test(version)) {
+      res.status(version === undefined ? 428 : 400).json({
+        error:
+          version === undefined
+            ? "roster_version_required"
+            : "invalid_roster_version",
+      });
+      return null;
+    }
+    return version;
+  }
   router.post("/organizations/:org/members", async (req, res) => {
     const member = label(req.body?.userId);
     if (!member) {
       res.status(400).json({ error: "invalid_user" });
       return;
     }
+    const version = rosterVersion(req, res);
+    if (!version) return;
     const status = await changeMember(
       db,
       req.params.org,
       res.locals.userId,
       member,
       "added",
+      version,
     );
     if (status !== 201) {
-      res.status(404).json({ error: "member_unavailable" });
+      res.status(status).json({
+        error: status === 412 ? "roster_changed" : "member_unavailable",
+      });
       return;
     }
     res.status(201).json({ userId: member, role: "member" });
@@ -272,18 +290,26 @@ export function tenantRoutes(
       res.status(400).json({ error: "invalid_user" });
       return;
     }
+    const version = rosterVersion(req, res);
+    if (!version) return;
     const status = await changeMember(
       db,
       req.params.org,
       res.locals.userId,
       target,
       "removed",
+      version,
     );
     if (status === 204) res.status(204).end();
     else
-      res
-        .status(status)
-        .json({ error: status === 409 ? "last_owner" : "member_unavailable" });
+      res.status(status).json({
+        error:
+          status === 409
+            ? "last_owner"
+            : status === 412
+              ? "roster_changed"
+              : "member_unavailable",
+      });
   });
   router.post("/organizations/:org/endpoints", async (req, res) => {
     const type = label(req.body?.type);

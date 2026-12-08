@@ -384,8 +384,14 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, nextAfter]
+                required: [items, nextAfter, version]
                 properties:
+                  version:
+                    {
+                      type: string,
+                      format: uuid,
+                      description: Membership version at the time this page was read.,
+                    }
                   items:
                     type: array
                     maxItems: 50
@@ -407,11 +413,16 @@ paths:
           $ref: "#/components/responses/InternalError"
     post:
       summary: Add a member as the owner
+      description: Use the roster version reviewed for this decision. Keep it unchanged when retrying a request.
       security:
         - Session: []
       responses:
         "429":
           $ref: "#/components/responses/Status429"
+        "412":
+          $ref: "#/components/responses/RosterChanged"
+        "428":
+          $ref: "#/components/responses/RosterVersionRequired"
         "500":
           $ref: "#/components/responses/InternalError"
         "201":
@@ -457,6 +468,7 @@ paths:
                   maxLength: 128
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+        - $ref: "#/components/parameters/RosterVersion"
   /v1/organizations/{org}/members/{userId}:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -471,6 +483,7 @@ paths:
         - Session: []
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+        - $ref: "#/components/parameters/RosterVersion"
       responses:
         "204":
           description: Membership removed and audit record committed.
@@ -484,6 +497,10 @@ paths:
           description: Membership unavailable or caller is not an owner of the organization.
         "409":
           description: "last_owner: removing this owner would leave the organization without an owner."
+        "412":
+          $ref: "#/components/responses/RosterChanged"
+        "428":
+          $ref: "#/components/responses/RosterVersionRequired"
         "429":
           $ref: "#/components/responses/Status429"
         "500":
@@ -525,6 +542,8 @@ paths:
       security:
         - Session: []
       responses:
+        "429":
+          $ref: "#/components/responses/Status429"
         "500":
           $ref: "#/components/responses/InternalError"
         "201":
@@ -1303,6 +1322,12 @@ components:
       schema:
         type: string
         pattern: ^[A-Za-z0-9._:-]{1,128}$
+    RosterVersion:
+      name: X-EventRelay-Roster-Version
+      in: header
+      required: true
+      description: Send the version from the roster page used to decide this change.
+      schema: { type: string, format: uuid }
     MutationHeader:
       name: X-EventRelay-Request
       in: header
@@ -1389,6 +1414,10 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    RosterChanged:
+      description: "roster_changed: no change applied. Read the current roster and make a new decision."
+    RosterVersionRequired:
+      description: "roster_version_required: supply X-EventRelay-Roster-Version."
     Status429:
       description: Admission busy, rate limit or queue full
       content:
