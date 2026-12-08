@@ -12,7 +12,7 @@ import { publishEvent } from "../src/ingestion.ts";
 
 const schema = "search_" + randomUUID().replaceAll("-", "");
 const admin = new Pool(),
-  db = new Pool({ options: "-c search_path=" + schema });
+  db = new Pool({ max: 5, options: "-c search_path=" + schema });
 const origin = "http://127.0.0.1:3000",
   app = createApp(db, origin, randomBytes(32).toString("hex"), {
     allowSignup: true,
@@ -21,7 +21,7 @@ const owner = request.agent(app),
   member = request.agent(app),
   outside = request.agent(app);
 const header = { "X-EventRelay-Request": "1" };
-let org: string, foreign: string, root: string;
+let org: string, foreign: string, root: string, outsideUser: string;
 async function register(agent: typeof owner) {
   return (
     await agent
@@ -40,7 +40,7 @@ beforeAll(async () => {
   await migrate(db);
   await register(owner);
   const user = await register(member);
-  await register(outside);
+  outsideUser = await register(outside);
   const create = (agent: typeof owner) =>
     agent
       .post("/v1/organizations")
@@ -208,6 +208,82 @@ it("finds an older failure, shows a scheduled retry, and preserves attempts thro
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+it("rejects excess search before pool checkout and lets another organization publish while searches are blocked", async () => {
+  const path = root + "/deliveries",
+    foreignRoot = `/v1/organizations/${foreign}`;
+  await outside
+    .post(foreignRoot + "/endpoints")
+    .set(header)
+    .send({ type: "foreign.order" })
+    .expect(201);
+  const holder = await admin.connect();
+  const pending: Promise<number>[] = [];
+  try {
+    await holder.query("BEGIN");
+    // Only the history query needs the attempt table; publishing can proceed.
+    await holder.query(
+      `LOCK TABLE ${schema}.delivery_attempts IN ACCESS EXCLUSIVE MODE`,
+    );
+    const pid = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0]
+      .pid;
+    for (let i = 0; i < 2; i++)
+      pending.push(member.get(path).then((r) => r.status));
+    await expect
+      .poll(
+        async () =>
+          (
+            await admin.query(
+              "SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+              [pid],
+            )
+          ).rowCount,
+        { timeout: 3000 },
+      )
+      .toBe(2);
+
+    let checkouts = 0;
+    const count = () => {
+      checkouts++;
+    };
+    db.on("acquire", count);
+    try {
+      await outside
+        .get(foreignRoot + "/deliveries")
+        .timeout(2000)
+        .expect("Retry-After", "1")
+        .expect(429, { error: "delivery_search_busy" });
+      expect(checkouts).toBe(0);
+    } finally {
+      db.off("acquire", count);
+    }
+    const accepted = await outside
+      .post(foreignRoot + "/events")
+      .set(header)
+      .set("X-EventRelay-Expected-User", outsideUser)
+      .set("Idempotency-Key", randomUUID())
+      .send({ type: "foreign.order", data: {} })
+      .timeout(2000)
+      .expect(202);
+    expect(
+      (
+        await admin.query(
+          `SELECT state FROM ${schema}.deliveries WHERE organization_id=$1 AND event_id=$2`,
+          [foreign, accepted.body.id],
+        )
+      ).rows,
+    ).toEqual([{ state: "pending" }]);
+  } finally {
+    try {
+      await holder.query("ROLLBACK");
+    } finally {
+      holder.release();
+    }
+    await Promise.allSettled(pending);
+  }
+  expect(await Promise.all(pending)).toEqual([200, 200]);
+  await outside.get(foreignRoot + "/deliveries").expect(200);
 });
 
 it("pages across tied events and fan-out at microsecond precision without repeating after a newer publish", async () => {

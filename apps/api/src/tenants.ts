@@ -167,12 +167,16 @@ export function tenantRoutes(
     res.json(event);
   });
 
-  router.use("/organizations", async (req, res, next) => {
+  async function requireSession(req: Request, res: Response) {
     const user = await sessionUser(req, res);
-    if (!user) {
-      res.status(401).json({ error: "session_required" });
-      return;
-    }
+    if (!user) res.status(401).json({ error: "session_required" });
+    return user;
+  }
+  // Search admission must precede even the session's database lookup.
+  mountDeliveryHistory(router, db, requireSession);
+  router.use("/organizations", async (req, res, next) => {
+    const user = await requireSession(req, res);
+    if (!user) return;
     // A cross-origin HTML form cannot set this header. The API is same-origin.
     if (
       !["GET", "HEAD"].includes(req.method) &&
@@ -208,7 +212,6 @@ export function tenantRoutes(
   router.use("/organizations", json({ limit: "8kb" }));
   mountReceiverVerification(router, db);
   mountEndpointSigning(router, db);
-  mountDeliveryHistory(router, db);
   router.get("/organizations", async (_req, res) => {
     const organizations = await listOrganizations(db, res.locals.userId);
     res.set("X-EventRelay-User-ID", res.locals.userId).json(organizations);

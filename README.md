@@ -173,6 +173,8 @@ A claim already in flight can finish after the two hours if its lease is still l
 
 Each item includes the delivery and event IDs, current state, attempt count, most recent attempt outcome and HTTP status, and the next scheduled retry time. A null HTTP status means no response status was recorded for that attempt. Use the returned `eventId` with `GET /v1/organizations/:org/dashboard?event=<eventId>` for the inspector, even outside the latest 24 events. Search pages contain metadata only. Pages default to 25 items (`limit=1`–`100`); pass `nextCursor` as `after` with the same filters until it is null. Start again from the first page to see new arrivals or changed states.
 
+Each API instance admits two delivery searches at a time so searches cannot occupy all five API database connections. If you receive `429 delivery_search_busy`, wait for `Retry-After` (one second), then request the same page.
+
 To replay a dead letter, an organization owner sends `POST /v1/organizations/:org/deliveries/:id/replay` with their session cookie, `X-EventRelay-Request: 1`, and a JSON body such as `{"afterAttempt":3}`. Use the last attempt number from the delivery history when making the replay decision. Missing or invalid attempt numbers return `400`. A new replay returns `202`, keeps the IDs and history, and starts a fresh two-hour window.
 
 If the response is lost, retry with **the same attempt number**. A `200` confirms that replay was already accepted; it does not enqueue another delivery, even if the delivery has since failed again. A stale or inapplicable attempt with no accepted replay returns `409`. A new replay decision requires a fresh read of the dead letter. Members and owners of other organizations receive `404` for valid replay requests.

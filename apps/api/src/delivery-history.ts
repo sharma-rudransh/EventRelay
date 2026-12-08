@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Router } from "express";
+import type { Request, Response, Router } from "express";
 import type { Pool } from "pg";
 import {
   searchDeliveries,
@@ -105,32 +105,53 @@ function parse(org: string, query: Record<string, unknown>) {
   }
   return { filters, after, scope, limit };
 }
-export function mountDeliveryHistory(router: Router, db: Pool) {
+export function mountDeliveryHistory(
+  router: Router,
+  db: Pool,
+  requireSession: (req: Request, res: Response) => Promise<string | null>,
+) {
+  // Two searches per API instance, sharing a five-connection pool. Do not
+  // queue excess requests or release on socket close while SQL is still busy.
+  let active = 0;
   router.get("/organizations/:org/deliveries", async (req, res) => {
-    const options = parse(req.params.org, req.query);
-    if (!options) {
-      res.status(400).json({ error: "invalid_delivery_search" });
+    if (active >= 2) {
+      res
+        .set("Retry-After", "1")
+        .status(429)
+        .json({ error: "delivery_search_busy" });
       return;
     }
-    const page = await searchDeliveries(
-      db,
-      req.params.org,
-      res.locals.userId,
-      options.filters,
-      options.after,
-      options.limit,
-    );
-    if (!page) {
-      res.status(404).json({ error: "not_found" });
-      return;
+    active++;
+    try {
+      const user = await requireSession(req, res);
+      if (!user || res.destroyed) return;
+      const options = parse(req.params.org, req.query);
+      if (!options) {
+        res.status(400).json({ error: "invalid_delivery_search" });
+        return;
+      }
+      const page = await searchDeliveries(
+        db,
+        req.params.org,
+        user,
+        options.filters,
+        options.after,
+        options.limit,
+      );
+      if (!page) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.json({
+        items: page.items,
+        nextCursor: page.next
+          ? Buffer.from(["1", options.scope, ...page.next].join("|")).toString(
+              "base64url",
+            )
+          : null,
+      });
+    } finally {
+      active--;
     }
-    res.json({
-      items: page.items,
-      nextCursor: page.next
-        ? Buffer.from(["1", options.scope, ...page.next].join("|")).toString(
-            "base64url",
-          )
-        : null,
-    });
   });
 }
