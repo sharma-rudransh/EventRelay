@@ -81,12 +81,14 @@ export function confirmProof(db: Pool, scope: ProofScope, id: string) {
 }
 export async function proofStatus(db: Pool, scope: ProofScope) {
   const rows = await db.query(
-    `SELECT (SELECT jsonb_build_object(
+    `SELECT jsonb_build_object('revision',r.revision,'url',CASE WHEN r.verified_challenge IS NOT NULL THEN r.url END,
+      'challengeId',r.verified_challenge) AS "activeDestination", (SELECT jsonb_build_object(
       'id',p.challenge_id,'url',p.url,'expiresAt',p.expires_at,'verifiedAt',p.verified_at,
       'state',CASE WHEN p.verified_at IS NOT NULL THEN 'verified' WHEN p.expires_at<=statement_timestamp() THEN 'expired'
         WHEN p.attempted_at IS NOT NULL THEN 'attempted' ELSE 'pending' END)
       FROM receiver_proofs p WHERE p.organization_id=e.organization_id AND p.endpoint_id=e.id) AS candidate
     FROM endpoints e JOIN memberships m ON m.organization_id=e.organization_id
+    JOIN destination_revisions r ON (r.organization_id,r.endpoint_id,r.revision)=(e.organization_id,e.id,e.current_revision)
     WHERE e.organization_id=$1 AND e.id=$2 AND e.retired_at IS NULL AND m.user_id=$3 AND m.role='owner'`,
     [scope.org, scope.endpoint, scope.owner],
   );

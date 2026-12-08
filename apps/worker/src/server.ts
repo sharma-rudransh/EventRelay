@@ -7,7 +7,10 @@ import { deliveryLeaseMs } from "../../../packages/database/src/deliveries.ts";
 import { SigningNotReady, verifiedWorker } from "./worker.ts";
 import { signingKey } from "../../../packages/webhooks/signatures.ts";
 
-const key = signingKey();
+// The controlled fixture's signing configuration only gates its own claims.
+const key = /^[a-f0-9]{64}$/i.test(process.env.WEBHOOK_SIGNING_KEY ?? "")
+  ? signingKey()
+  : null;
 const db = createPool("worker");
 let drainUntil = Infinity;
 const stopping = () => Number.isFinite(drainUntil);
@@ -50,7 +53,7 @@ try {
       if (stopping()) break;
       console.warn(
         error instanceof SigningNotReady
-          ? `Receiver signing check failed; claims paused. Retrying in ${retryDelayMs} ms.`
+          ? `Controlled receiver signing check failed. Retrying in ${retryDelayMs} ms.`
           : `Database operation failed. Retrying in ${retryDelayMs} ms.`,
       );
       await delay(retryDelayMs);

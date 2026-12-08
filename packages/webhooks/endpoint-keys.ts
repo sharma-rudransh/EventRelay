@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { signedHeaders } from "./signatures.ts";
 
 // First entry wraps new keys; remaining entries can open older envelopes.
 export function masterKeys(config: string | undefined) {
@@ -48,4 +49,34 @@ export function unwrapKey(row: Buffer, slot: Slot, id: string, master: Buffer) {
   cipher.setAAD(context(slot, id));
   cipher.setAuthTag(row.subarray(44));
   return Buffer.concat([cipher.update(row.subarray(12, 44)), cipher.final()]);
+}
+
+export class SigningKeyUnavailable extends Error {}
+export function signEndpointBody(
+  row: {
+    org: string;
+    endpoint: string;
+    revision: number;
+    master_id: string | null;
+    sealed: Buffer | null;
+  },
+  ring: ReadonlyMap<string, Buffer>,
+  delivery: string,
+  event: string,
+  body: Buffer,
+) {
+  const master = row.master_id && ring.get(row.master_id);
+  if (!master || !row.master_id || !row.sealed)
+    throw new SigningKeyUnavailable();
+  let key: Buffer;
+  try {
+    key = unwrapKey(row.sealed, row, row.master_id, master);
+  } catch {
+    throw new SigningKeyUnavailable();
+  }
+  try {
+    return signedHeaders(key, delivery, event, body);
+  } finally {
+    key.fill(0);
+  }
 }

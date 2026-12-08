@@ -1,5 +1,10 @@
-import type { Pool } from "pg";
-import { admissionTransaction, fitsQueue, lockTenant } from "./admission.ts";
+import type { Pool, PoolClient } from "pg";
+import {
+  admissionTransaction,
+  fitsQueue,
+  lockTenant,
+  transaction,
+} from "./admission.ts";
 
 const maxBackoffMs = 300_000;
 const maxReceiverWaitMs = 900_000;
@@ -29,17 +34,32 @@ export interface Claim {
   data: Record<string, unknown>;
 }
 
-export async function claimDelivery(db: Pick<Pool, "query">) {
+export async function claimDelivery(
+  db: Pick<Pool, "query">,
+  worker?: { verifiedOnly: boolean; hosts: string[]; masterIds: string[] },
+) {
   const result = await db.query<
     Claim & {
       state: "processing" | "dead_letter" | "canceled";
       lease_remaining_ms: number;
+      verified_destination: boolean;
     }
   >(
     `WITH candidate AS (
        SELECT id, attempt_count AS previous_number,
          retry_until <= clock_timestamp() AS expired
        FROM deliveries WHERE state IN ('pending','processing','retry_wait') AND available_at <= now()
+       ${
+         worker
+           ? `AND (stop_after_attempt OR retry_until<=clock_timestamp() OR EXISTS (
+              SELECT 1 FROM destination_revisions r LEFT JOIN endpoint_signing_keys k
+                ON (k.organization_id,k.endpoint_id)=(r.organization_id,r.endpoint_id)
+              WHERE (r.organization_id,r.endpoint_id,r.revision)=(deliveries.organization_id,deliveries.endpoint_id,deliveries.destination_revision)
+              AND ((r.verified_challenge IS NULL AND NOT $4::boolean) OR
+                (r.verified_challenge IS NOT NULL AND split_part(r.url,'/',3)=ANY($2::text[])
+                 AND (k.master_id IS NULL OR k.master_id=ANY($3::text[]))))))`
+           : ""
+       }
        ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      ), claimed AS (
        UPDATE deliveries d
@@ -61,14 +81,81 @@ export async function claimDelivery(db: Pick<Pool, "query">) {
         FROM claimed WHERE attempt_count > previous_number
       ) SELECT c.state, c.id, c.event_id, c.attempt_count, c.attempt_count - c.cycle_start AS cycle_attempt,
           greatest(0, extract(epoch FROM c.available_at - clock_timestamp()) * 1000)::int AS lease_remaining_ms,
-          ep.url, e.type, e.data, e.lab_scenario
+           ep.url, ep.verified_challenge IS NOT NULL AS verified_destination, e.type, e.data, e.lab_scenario
          FROM claimed c JOIN events e ON e.id = c.event_id JOIN destination_revisions ep
          ON (ep.organization_id,ep.endpoint_id,ep.revision)=(c.organization_id,c.endpoint_id,c.destination_revision)`,
-    [deliveryLeaseMs],
+    worker
+      ? [deliveryLeaseMs, worker.hosts, worker.masterIds, worker.verifiedOnly]
+      : [deliveryLeaseMs],
   );
   const row = result.rows.at(0);
   // null means we retired expired work; undefined means no work was due.
   return row && row.state !== "processing" ? null : row;
+}
+
+type AttemptKey = {
+  org: string;
+  endpoint: string;
+  revision: number;
+  master_id: string;
+  sealed: Buffer;
+};
+// Use the same authority and ownership checks before binding and before sending.
+async function lockAttempt(
+  tx: PoolClient,
+  claim: Claim,
+  boundRevision: number | null,
+) {
+  return (
+    await tx.query<AttemptKey & { remaining: number }>(
+      `
+       SELECT d.organization_id AS org,d.endpoint_id AS endpoint,k.revision,k.master_id,k.sealed,
+         floor(extract(epoch FROM d.available_at-clock_timestamp())*1000)::int AS remaining
+      FROM deliveries d JOIN destination_revisions r ON
+        (r.organization_id,r.endpoint_id,r.revision)=(d.organization_id,d.endpoint_id,d.destination_revision)
+      JOIN endpoints e ON e.organization_id=d.organization_id AND e.id=d.endpoint_id
+       JOIN endpoint_signing_keys k ON k.organization_id=e.organization_id AND k.endpoint_id=e.id
+       JOIN delivery_attempts a ON a.delivery_id=d.id AND a.number=d.attempt_count
+      WHERE d.id=$1 AND d.state='processing' AND d.attempt_count=$2 AND NOT d.stop_after_attempt
+        AND d.available_at>clock_timestamp() AND r.verified_challenge IS NOT NULL AND r.url=$3
+         AND e.retired_at IS NULL AND k.sealed IS NOT NULL AND a.outcome IS NULL
+         AND a.signing_revision IS NOT DISTINCT FROM $4::int
+       FOR SHARE OF e,k NOWAIT FOR UPDATE OF d,a NOWAIT`,
+      [claim.id, claim.attempt_count, claim.url, boundRevision],
+    )
+  ).rows[0];
+}
+
+export async function dispatchAttempt(
+  db: Pool,
+  claim: Claim,
+  start: (key: AttemptKey, deadline: number) => void,
+) {
+  const revision = await transaction(db, async (tx) => {
+    const key = await lockAttempt(tx, claim, null);
+    if (!key) return null;
+    const bound = await tx.query(
+      `
+       UPDATE delivery_attempts a SET signing_revision=$3 FROM deliveries d
+       WHERE a.delivery_id=d.id AND d.id=$1 AND a.number=$2 AND d.available_at>clock_timestamp()`,
+      [claim.id, claim.attempt_count, key.revision],
+    );
+    return bound.rowCount ? key.revision : null;
+  });
+  if (revision === null) return false;
+  // The audit record must survive loss of the dispatch transaction. Re-lock
+  // after its commit: rotation, revocation or lease expiry may have won the gap.
+  return transaction(db, async (tx) => {
+    const before = performance.now();
+    const key = await lockAttempt(tx, claim, revision);
+    if (!key) return false;
+    if (key.revision !== revision)
+      throw new Error("signing revision changed before dispatch");
+    const deadline = before + key.remaining;
+    if (performance.now() >= deadline) throw Error("lease expired");
+    start(key, deadline);
+    return true;
+  });
 }
 
 export async function finishDelivery(

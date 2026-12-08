@@ -172,7 +172,7 @@ export async function deliveryHistory(db: Pool, org: string, event: string) {
           FROM delivery_replays r WHERE r.delivery_id = d.id), '[]'::jsonb),
         'attempts', COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'number', a.number, 'startedAt', a.started_at, 'finishedAt', a.finished_at,
-          'outcome', a.outcome, 'httpStatus', a.http_status) ORDER BY a.number)
+           'outcome', a.outcome, 'httpStatus', a.http_status) || jsonb_strip_nulls(jsonb_build_object('signingRevision',a.signing_revision)) ORDER BY a.number)
           FROM delivery_attempts a WHERE a.delivery_id = d.id), '[]'::jsonb))
         ORDER BY d.id) FROM deliveries d WHERE d.event_id = e.id), '[]'::jsonb) AS deliveries
      FROM events e WHERE e.id = $2 AND e.organization_id = $1`,

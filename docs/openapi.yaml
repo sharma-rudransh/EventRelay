@@ -783,8 +783,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [candidate]
+                required: [candidate, activeDestination]
                 properties:
+                  activeDestination:
+                    type: object
+                    required: [revision, url, challengeId]
+                    properties:
+                      revision: { type: integer }
+                      url: { type: string, format: uri, nullable: true }
+                      challengeId:
+                        { type: string, format: uuid, nullable: true }
                   candidate:
                     type: object
                     nullable: true
@@ -871,6 +879,54 @@ paths:
             description: Receiver proof failed. No response body or destination diagnostics are disclosed.,
           }
         "429": { $ref: "#/components/responses/Status429" }
+  /v1/organizations/{org}/endpoints/{id}/verification/{challenge}/activate:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - $ref: "#/components/parameters/id"
+      - name: challenge
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      summary: Test and activate a verified HTTPS receiver as the owner
+      description: Sends a fixed signed POST before cutover. The proof must still be fresh and both expected revisions must match. Only future publishes use the new URL. Repeating a successful cutover while it is current returns its revision without another test.
+      security: [{ Session: [] }]
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [destinationRevision, signingRevision]
+              additionalProperties: false
+              properties:
+                destinationRevision:
+                  { type: integer, minimum: 1, maximum: 2147483647 }
+                signingRevision:
+                  { type: integer, minimum: 1, maximum: 2147483647 }
+      responses:
+        "200":
+          description: Active destination revision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [destinationRevision]
+                properties:
+                  destinationRevision: { type: integer }
+        "400": { $ref: "#/components/responses/Status400" }
+        "401": { $ref: "#/components/responses/Status401" }
+        "403": { $ref: "#/components/responses/Status403" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "409":
+          {
+            description: Expected state changed or host delivery permission or revision capacity is unavailable.,
+          }
+        "422": { description: Signed receiver test did not succeed. }
+        "429": { $ref: "#/components/responses/Status429" }
+        "503": { description: Endpoint signing key cannot be opened. }
   /v1/organizations/{org}/endpoints/{id}/subscriptions:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -1282,6 +1338,9 @@ components:
         httpStatus:
           type: integer
           nullable: true
+        signingRevision:
+          type: integer
+          description: Endpoint key revision selected for this attempt, when available.
     Delivery:
       type: object
       required:
@@ -1441,6 +1500,7 @@ components:
               enabled:
                 type: boolean
               types: { type: array, items: { type: string } }
+              verifiedDestination: { type: boolean }
         detail:
           type: object
           required:
