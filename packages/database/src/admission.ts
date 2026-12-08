@@ -51,20 +51,27 @@ export async function admissionTransaction<T>(
 ) {
   const leave = await enterLane(db, lane);
   try {
-    const tx = await db.connect();
-    try {
-      await tx.query("BEGIN ISOLATION LEVEL READ COMMITTED");
-      const result = await operation(tx);
-      await tx.query("COMMIT");
-      return result;
-    } catch (error) {
-      await tx.query("ROLLBACK");
-      throw error;
-    } finally {
-      tx.release();
-    }
+    return await transaction(db, operation);
   } finally {
     leave();
+  }
+}
+
+export async function transaction<T>(
+  db: Pool,
+  operation: (tx: PoolClient) => Promise<T>,
+) {
+  const tx = await db.connect();
+  try {
+    await tx.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    const result = await operation(tx);
+    await tx.query("COMMIT");
+    return result;
+  } catch (error) {
+    await tx.query("ROLLBACK");
+    throw error;
+  } finally {
+    tx.release();
   }
 }
 

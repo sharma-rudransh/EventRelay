@@ -80,11 +80,20 @@ export function deliveryHosts() {
   );
 }
 type Headers = ReturnType<typeof signedHeaders>;
+type Post = {
+  body: Buffer;
+  purpose: "activation" | "delivery";
+  // Call start synchronously while signing authority is still held. The
+  // authorization promise releases its locks without waiting for the peer.
+  authorize: (
+    start: (headers: Headers, leaseDeadline?: number) => void,
+  ) => Promise<void>;
+};
 
 async function pinnedRequest<T>(
   input: string,
   hosts: ReadonlySet<string>,
-  post: { body: Buffer; sign: () => Promise<Headers> | Headers } | null,
+  post: Post | null,
   consume: (
     res: IncomingMessage,
     resolve: (result: T) => void,
@@ -96,14 +105,21 @@ async function pinnedRequest<T>(
   const resolver = new Resolver({ timeout: 1500, tries: 1 });
   const controller = new AbortController();
   const deadline = Promise.withResolvers<never>();
+  const budget = post?.purpose === "delivery" ? 5000 : 4000;
+  const until = performance.now() + budget;
   const timer = setTimeout(() => {
     // Cancellation cleans up the transport; it need not deliver another event.
     deadline.reject(new Error("receiver deadline"));
     controller.abort();
     resolver.cancel();
-  }, 4000);
+  }, budget);
   try {
     return await Promise.race([deadline.promise, read(url)]);
+  } catch (error) {
+    // Authorization can fail to commit after start() has created the socket.
+    // End it before clearing the independent deadline.
+    controller.abort();
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -116,9 +132,11 @@ async function pinnedRequest<T>(
       addresses.some((ip) => !isIPv4(ip) || excluded.check(ip, "ipv4"))
     )
       throw new ReceiverPolicyDenied();
-    const signature = post ? await post.sign() : null;
-    controller.signal.throwIfAborted();
-    return await new Promise<T>((resolve, reject) => {
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const start = (signature: Headers | null, leaseDeadline = Infinity) => {
+      controller.signal.throwIfAborted();
+      if (performance.now() >= Math.min(until, leaseDeadline))
+        throw new Error("dispatch deadline");
       // Dial the approved literal, while TLS authenticates the original
       // hostname. A changed DNS answer cannot change this connection.
       const req = https.request(
@@ -156,7 +174,12 @@ async function pinnedRequest<T>(
         reject(new Error("unsupported response"));
       });
       req.end(post?.body);
-    });
+    };
+    const [, result] = await Promise.all([
+      post ? post.authorize(start) : start(null),
+      promise,
+    ]);
+    return result;
   }
 }
 
@@ -192,13 +215,14 @@ export function postReceiver(
   input: string,
   hosts: ReadonlySet<string>,
   body: Buffer,
-  sign: () => Promise<Headers> | Headers,
+  purpose: Post["purpose"],
+  authorize: Post["authorize"],
 ) {
   if (body.length > 256 * 1024) throw new ReceiverPolicyDenied();
   return pinnedRequest<{ status: number; retryAfter: string | null }>(
     input,
     hosts,
-    { body, sign },
+    { body, purpose, authorize },
     (res, resolve, reject) => {
       if (!res.statusCode) reject(new Error("missing HTTP status"));
       else

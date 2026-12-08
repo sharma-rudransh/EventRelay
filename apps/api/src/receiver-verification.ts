@@ -1,7 +1,10 @@
 import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
 import type { Router, Response } from "express";
 import type { Pool } from "pg";
-import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
+import {
+  AdmissionBusy,
+  transaction,
+} from "../../../packages/database/src/admission.ts";
 import {
   issueProof,
   reserveProof,
@@ -163,7 +166,7 @@ export function mountReceiverVerification(router: Router, db: Pool) {
         return;
       }
       const body = Buffer.from(
-        '{"type":"eventrelay.activation.test","data":{}}',
+        '{"control":"receiver-activation","type":"eventrelay.activation.test","data":{}}',
       );
       let status: number;
       try {
@@ -171,20 +174,26 @@ export function mountReceiverVerification(router: Router, db: Pool) {
           candidate.url,
           allowedPosts,
           body,
-          async () => {
-            const current = await activationKey(db, scope);
-            if (!current || current.url !== candidate.url)
-              throw new ActivationChanged();
-            return signEndpointBody(
-              current,
-              ring,
-              randomUUID(),
-              randomUUID(),
-              body,
-            );
-          },
+          "activation",
+          (start) =>
+            transaction(db, async (tx) => {
+              const current = await activationKey(tx, scope, true);
+              if (!current || current.url !== candidate.url)
+                throw new ActivationChanged();
+              start(
+                signEndpointBody(
+                  current,
+                  ring,
+                  randomUUID(),
+                  randomUUID(),
+                  body,
+                ),
+              );
+            }),
         ));
       } catch (e) {
+        if ((e as { code?: string })?.code === "55P03")
+          throw new AdmissionBusy();
         if (e instanceof ActivationChanged) {
           res.status(409).json({ error: "activation_changed" });
           return;

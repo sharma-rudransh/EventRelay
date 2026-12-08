@@ -1,5 +1,10 @@
 import type { Pool } from "pg";
-import { admissionTransaction, fitsQueue, lockTenant } from "./admission.ts";
+import {
+  admissionTransaction,
+  fitsQueue,
+  lockTenant,
+  transaction,
+} from "./admission.ts";
 
 const maxBackoffMs = 300_000;
 const maxReceiverWaitMs = 900_000;
@@ -31,7 +36,7 @@ export interface Claim {
 
 export async function claimDelivery(
   db: Pick<Pool, "query">,
-  verifiedOnly = false,
+  worker?: { verifiedOnly: boolean; hosts: string[]; masterIds: string[] },
 ) {
   const result = await db.query<
     Claim & {
@@ -45,10 +50,14 @@ export async function claimDelivery(
          retry_until <= clock_timestamp() AS expired
        FROM deliveries WHERE state IN ('pending','processing','retry_wait') AND available_at <= now()
        ${
-         verifiedOnly
-           ? `AND EXISTS (SELECT 1 FROM destination_revisions r
-         WHERE (r.organization_id,r.endpoint_id,r.revision)=(deliveries.organization_id,deliveries.endpoint_id,deliveries.destination_revision)
-         AND r.verified_challenge IS NOT NULL)`
+         worker
+           ? `AND (stop_after_attempt OR retry_until<=clock_timestamp() OR EXISTS (
+              SELECT 1 FROM destination_revisions r LEFT JOIN endpoint_signing_keys k
+                ON (k.organization_id,k.endpoint_id)=(r.organization_id,r.endpoint_id)
+              WHERE (r.organization_id,r.endpoint_id,r.revision)=(deliveries.organization_id,deliveries.endpoint_id,deliveries.destination_revision)
+              AND ((r.verified_challenge IS NULL AND NOT $4::boolean) OR
+                (r.verified_challenge IS NOT NULL AND split_part(r.url,'/',3)=ANY($2::text[])
+                 AND (k.master_id IS NULL OR k.master_id=ANY($3::text[]))))))`
            : ""
        }
        ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -75,41 +84,63 @@ export async function claimDelivery(
            ep.url, ep.verified_challenge IS NOT NULL AS verified_destination, e.type, e.data, e.lab_scenario
          FROM claimed c JOIN events e ON e.id = c.event_id JOIN destination_revisions ep
          ON (ep.organization_id,ep.endpoint_id,ep.revision)=(c.organization_id,c.endpoint_id,c.destination_revision)`,
-    [deliveryLeaseMs],
+    worker
+      ? [deliveryLeaseMs, worker.hosts, worker.masterIds, worker.verifiedOnly]
+      : [deliveryLeaseMs],
   );
   const row = result.rows.at(0);
   // null means we retired expired work; undefined means no work was due.
   return row && row.state !== "processing" ? null : row;
 }
 
-// Bind the signing decision to this still-owned attempt, after DNS policy
-// passes. No key is kept in a claim, retry job or worker-wide cache.
-export async function attemptSigningKey(db: Pool, claim: Claim) {
-  return (
-    await db.query<{
-      org: string;
-      endpoint: string;
-      revision: number;
-      master_id: string;
-      sealed: Buffer;
-    }>(
-      `
-    WITH eligible AS MATERIALIZED (
-      SELECT d.organization_id AS org,d.endpoint_id AS endpoint,k.revision,k.master_id,k.sealed
+type AttemptKey = {
+  org: string;
+  endpoint: string;
+  revision: number;
+  master_id: string;
+  sealed: Buffer;
+};
+// Lock only for the local sign-and-start handoff, never DNS, TLS or the
+// receiver's response. NOWAIT lets a conflicting owner operation proceed.
+export function dispatchAttempt(
+  db: Pool,
+  claim: Claim,
+  start: (key: AttemptKey, deadline: number) => void,
+) {
+  return transaction(db, async (tx) => {
+    const key = (
+      await tx.query<AttemptKey>(
+        `
+       SELECT d.organization_id AS org,d.endpoint_id AS endpoint,k.revision,k.master_id,k.sealed
       FROM deliveries d JOIN destination_revisions r ON
         (r.organization_id,r.endpoint_id,r.revision)=(d.organization_id,d.endpoint_id,d.destination_revision)
       JOIN endpoints e ON e.organization_id=d.organization_id AND e.id=d.endpoint_id
-      JOIN endpoint_signing_keys k ON k.organization_id=e.organization_id AND k.endpoint_id=e.id
+       JOIN endpoint_signing_keys k ON k.organization_id=e.organization_id AND k.endpoint_id=e.id
+       JOIN delivery_attempts a ON a.delivery_id=d.id AND a.number=d.attempt_count
       WHERE d.id=$1 AND d.state='processing' AND d.attempt_count=$2 AND NOT d.stop_after_attempt
         AND d.available_at>clock_timestamp() AND r.verified_challenge IS NOT NULL AND r.url=$3
-        AND e.retired_at IS NULL AND k.sealed IS NOT NULL
-    ), bound AS (
-      UPDATE delivery_attempts a SET signing_revision=k.revision FROM eligible k
-      WHERE a.delivery_id=$1 AND a.number=$2 AND a.outcome IS NULL AND a.signing_revision IS NULL RETURNING a.number
-    ) SELECT k.* FROM eligible k,bound`,
-      [claim.id, claim.attempt_count, claim.url],
-    )
-  ).rows[0];
+         AND e.retired_at IS NULL AND k.sealed IS NOT NULL AND a.outcome IS NULL AND a.signing_revision IS NULL
+       FOR SHARE OF e,k NOWAIT FOR UPDATE OF d,a NOWAIT`,
+        [claim.id, claim.attempt_count, claim.url],
+      )
+    ).rows[0];
+    if (!key) return false;
+    const before = performance.now();
+    const bound = (
+      await tx.query<{ remaining: number }>(
+        `
+       UPDATE delivery_attempts a SET signing_revision=$3 FROM deliveries d
+       WHERE a.delivery_id=d.id AND d.id=$1 AND a.number=$2 AND d.available_at>clock_timestamp()
+       RETURNING floor(extract(epoch FROM d.available_at-clock_timestamp())*1000)::int AS remaining`,
+        [claim.id, claim.attempt_count, key.revision],
+      )
+    ).rows[0];
+    if (!bound) return false;
+    const deadline = before + bound.remaining;
+    if (performance.now() >= deadline) throw Error("lease expired");
+    start(key, deadline);
+    return true;
+  });
 }
 
 export async function finishDelivery(

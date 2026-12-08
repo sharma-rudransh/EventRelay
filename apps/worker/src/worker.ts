@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   claimDelivery,
   finishDelivery,
-  attemptSigningKey,
+  dispatchAttempt,
 } from "../../../packages/database/src/deliveries.ts";
 import { mockEndpoint } from "../../../packages/database/src/ingestion.ts";
 import {
@@ -46,7 +46,11 @@ export async function deliverOne(
   } = {},
 ) {
   if (Number.isFinite(drainDeadline())) return false;
-  const claim = await claimDelivery(db, verifiedOnly);
+  const claim = await claimDelivery(db, {
+    verifiedOnly,
+    hosts: [...(external?.hosts ?? [])],
+    masterIds: [...(external?.ring.keys() ?? [])],
+  });
   if (claim === null) return true;
   if (!claim) return false;
   // Use the time PostgreSQL reported after granting the claim. The local
@@ -81,16 +85,25 @@ export async function deliverOne(
           claim.url,
           external.hosts,
           body,
-          async () => {
-            const envelope = await attemptSigningKey(db, claim);
-            if (!envelope) throw new SigningKeyUnavailable();
-            return signEndpointBody(
-              envelope,
-              external.ring,
-              claim.id,
-              claim.event_id,
-              body,
+          "delivery",
+          async (start) => {
+            const started = await dispatchAttempt(
+              db,
+              claim,
+              (envelope, deadline) => {
+                start(
+                  signEndpointBody(
+                    envelope,
+                    external.ring,
+                    claim.id,
+                    claim.event_id,
+                    body,
+                  ),
+                  deadline,
+                );
+              },
             );
+            if (!started) throw new EndpointAuthorityLost();
           },
         );
         status = response.status;
@@ -116,13 +129,16 @@ export async function deliverOne(
     } catch (error) {
       if (
         error instanceof ReceiverPolicyDenied ||
-        error instanceof SigningKeyUnavailable
+        error instanceof SigningKeyUnavailable ||
+        error instanceof EndpointAuthorityLost
       ) {
         reason =
           error instanceof ReceiverPolicyDenied
             ? "blocked_destination"
             : "endpoint_key_unavailable";
-        blockedDestination = true;
+        // A missing local wrapping key (including a rotation after claim) is
+        // retryable by another worker. A revoked DB key is authoritative.
+        blockedDestination = !(error instanceof SigningKeyUnavailable);
       } else if (status === null) reason = transportReason(error);
     }
   }
@@ -168,6 +184,7 @@ export async function deliverOne(
 }
 
 export class SigningNotReady extends Error {}
+class EndpointAuthorityLost extends Error {}
 
 // Probe before the first claim and again after a real signature rejection.
 // Normal network failures after startup retain the regular delivery retry policy.

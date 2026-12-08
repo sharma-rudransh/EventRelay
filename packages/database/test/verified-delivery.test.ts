@@ -7,6 +7,7 @@ import { createApp } from "../../../apps/api/src/app.ts";
 import { verifiedWorker } from "../../../apps/worker/src/worker.ts";
 import { localTLS } from "../../../tests/fixtures/https-receiver.ts";
 import { verifySignature } from "../../webhooks/signatures.ts";
+import { masterKeys } from "../../webhooks/endpoint-keys.ts";
 import { migrate } from "../src/migrate.ts";
 import { deliveryHistory, publishEvent } from "../src/ingestion.ts";
 
@@ -21,6 +22,7 @@ const seen: {
   url: string;
   type: string;
   valid: boolean;
+  control?: string;
   id: string;
   event: string;
 }[] = [];
@@ -35,7 +37,7 @@ function site(host: string): RequestListener {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const bytes = Buffer.concat(chunks),
-      type = JSON.parse(bytes.toString()).type;
+      { type, control } = JSON.parse(bytes.toString());
     const valid = verifySignature(
       Buffer.from(trusted.get(url) ?? "", "hex"),
       (n) => req.headers[n] as string | undefined,
@@ -45,6 +47,7 @@ function site(host: string): RequestListener {
       url,
       type,
       valid,
+      ...(control !== undefined && { control }),
       id: String(req.headers["x-eventrelay-delivery-id"]),
       event: String(req.headers["x-eventrelay-event-id"]),
     });
@@ -177,7 +180,7 @@ it("does not upgrade verification-only host permission into permission to send s
   expect(fixture.dial.mock.calls.length).toBe(count);
 });
 it("gates cutover on owner, fresh proof and a signed test; rechecks the key after network I/O", async () => {
-  const ep = await endpoint(a, "activation.fixture");
+  const ep = await endpoint(a, "eventrelay.activation.test");
   const url = `https://${fixture.host}/setup`;
   const c = await ep.challenge(url),
     before = seen.length;
@@ -196,6 +199,7 @@ it("gates cutover on owner, fresh proof and a signed test; rechecks the key afte
   await ep.activate(c).expect(422); // Receiver has not installed the revealed key.
   expect(seen.at(-1)).toMatchObject({
     type: "eventrelay.activation.test",
+    control: "receiver-activation",
     valid: false,
   });
   await ep.activate(c).expect(429);
@@ -239,6 +243,24 @@ it("gates cutover on owner, fresh proof and a signed test; rechecks the key afte
   const calls = seen.length;
   await ep.activate(c, 1, 2).expect(200, { destinationRevision: 2 });
   expect(seen.length).toBe(calls);
+  await ep.activate(c, 2, 2).expect(200, { destinationRevision: 2 });
+  expect(seen.length).toBe(calls);
+  const event = (
+    await publishEvent(
+      db,
+      a.org,
+      randomUUID(),
+      "eventrelay.activation.test",
+      {},
+    )
+  ).id!;
+  await poll();
+  expect(seen.at(-1)).toMatchObject({
+    event,
+    type: "eventrelay.activation.test",
+    valid: true,
+  });
+  expect(seen.at(-1)).not.toHaveProperty("control");
 });
 
 it("rotates during a real attempt, retries and replays the pinned URL, and isolates a revoked endpoint", async () => {
@@ -257,6 +279,25 @@ it("rotates during a real attempt, retries and replays the pinned URL, and isola
   await two.check(d);
   await two.activate(d).expect(200);
   const event = await one.publish();
+  // A worker with either half of the configuration missing leaves the job
+  // untouched. No replay or artificial advancement of retry time is needed.
+  for (const external of [
+    {
+      hosts: new Set([fixture.secondHost]),
+      ring: masterKeys(process.env.EVENTRELAY_ENDPOINT_MASTER_KEYS),
+    },
+    {
+      hosts: new Set([fixture.host]),
+      ring: new Map([["obsolete", randomBytes(32)]]),
+    },
+  ])
+    expect(await verifiedWorker(db, undefined, null, { external })()).toBe(
+      false,
+    );
+  expect(await one.history(event)).toMatchObject({
+    state: "pending",
+    attempts: [],
+  });
   const arrived = Promise.withResolvers<void>(),
     release = Promise.withResolvers<void>();
   reply = async (url, type) => {
@@ -308,12 +349,19 @@ it("rotates during a real attempt, retries and replays the pinned URL, and isola
     state: "dead_letter",
     attempts: [{ signingRevision: 1 }, { httpStatus: 400, signingRevision: 2 }],
   });
+  const replayKey = (await one.command("prepare", 2).expect(201)).body;
+  await one.command("promote", 2, replayKey.rotationId).expect(200);
+  trusted.set(original, replayKey.secret);
+  trusted.set(replacement, replayKey.secret);
   await one
     .post(`/v1/organizations/${a.org}/deliveries/${h.id}/replay`, {
       afterAttempt: 2,
     })
     .expect(202);
   await poll();
+  expect(
+    (await one.history(event)).attempts.map((r) => r.signingRevision),
+  ).toEqual([1, 2, 3]);
   expect(seen.filter((r) => r.event === event)).toEqual(
     Array.from({ length: 3 }, () => ({
       url: original,
@@ -345,7 +393,7 @@ it("rotates during a real attempt, retries and replays the pinned URL, and isola
   const pending = poll();
   try {
     await dnsStarted.promise;
-    await one.command("revoke", 2).expect(200);
+    await one.command("revoke", 3).expect(200);
   } finally {
     dnsReply.resolve([fixture.address]);
   }
@@ -386,3 +434,71 @@ it("rotates during a real attempt, retries and replays the pinned URL, and isola
     probe.mockRestore();
   }
 }, 15000);
+
+it("does not send from an old snapshot while the key or endpoint is being changed", async () => {
+  const ep = await endpoint(b, "authority.lock");
+  const url = `https://${fixture.secondHost}/locking`;
+  trusted.set(url, ep.secret);
+  const c = await ep.challenge(url);
+  await ep.check(c);
+  await ep.activate(c).expect(200);
+  const event = await ep.publish(),
+    h = await ep.history(event);
+  const owner = await db.connect();
+  try {
+    for (const sql of [
+      "UPDATE endpoint_signing_keys SET master_id=NULL,sealed=NULL,revision=revision+1 WHERE endpoint_id=$1",
+      "SELECT id FROM endpoints WHERE id=$1 FOR NO KEY UPDATE",
+    ]) {
+      await owner.query("BEGIN");
+      await owner.query(sql, [ep.id]);
+      const before = fixture.dial.mock.calls.length;
+      expect(await poll()).toBe(true);
+      expect(fixture.dial.mock.calls.length).toBe(before);
+      expect((await ep.history(event)).state).toBe("retry_wait");
+      await owner.query("ROLLBACK");
+      await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+        h.id,
+      ]);
+    }
+  } finally {
+    await owner.query("ROLLBACK");
+    owner.release();
+  }
+  await poll();
+  expect((await ep.history(event)).state).toBe("delivered");
+});
+
+it("rejects an expired lease after DNS and lets the next lease deliver exactly one request", async () => {
+  const ep = await endpoint(b, "authority.lease");
+  const url = `https://${fixture.secondHost}/lease`;
+  trusted.set(url, ep.secret);
+  const c = await ep.challenge(url);
+  await ep.check(c);
+  await ep.activate(c).expect(200);
+  const event = await ep.publish(),
+    h = await ep.history(event);
+  const resolving = Promise.withResolvers<void>(),
+    dns = Promise.withResolvers<string[]>();
+  fixture.dns.mockImplementationOnce(() => {
+    resolving.resolve();
+    return dns.promise;
+  });
+  const first = poll();
+  try {
+    await resolving.promise;
+    await db.query(
+      "UPDATE deliveries SET available_at=clock_timestamp() WHERE id=$1",
+      [h.id],
+    );
+  } finally {
+    dns.resolve([fixture.address]);
+  }
+  await first;
+  expect(seen.filter((r) => r.event === event)).toHaveLength(0);
+  await poll();
+  expect(seen.filter((r) => r.event === event)).toHaveLength(1);
+  expect(
+    (await ep.history(event)).attempts.map((r) => r.signingRevision),
+  ).toEqual([undefined, 1]);
+});

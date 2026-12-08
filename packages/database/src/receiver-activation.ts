@@ -16,7 +16,11 @@ type Result =
   | { kind: "absent" | "changed" | "cooldown" | "limit" }
   | { kind: "test"; url: string };
 
-export async function activationKey(db: Pick<Pool, "query">, s: Activation) {
+export async function activationKey(
+  db: Pick<Pool, "query">,
+  s: Activation,
+  lockForDispatch = false,
+) {
   return (
     await db.query<{
       url: string;
@@ -32,7 +36,8 @@ export async function activationKey(db: Pick<Pool, "query">, s: Activation) {
      JOIN memberships m ON m.organization_id=e.organization_id AND m.user_id=$5 AND m.role='owner'
      WHERE p.organization_id=$1 AND p.endpoint_id=$2 AND p.challenge_id=$3 AND p.verified_at IS NOT NULL
        AND p.expires_at>clock_timestamp() AND k.revision=$4 AND k.sealed IS NOT NULL
-       AND e.retired_at IS NULL AND e.current_revision=$6`,
+       AND e.retired_at IS NULL AND e.current_revision=$6
+       ${lockForDispatch ? "FOR SHARE OF p,k,e,m NOWAIT" : ""}`,
       [
         s.org,
         s.endpoint,
@@ -76,11 +81,11 @@ export function activationStep(
           })
       ).rows[0];
       if (!ep) return { kind: "absent" };
-      if (
-        ep.verified_challenge === s.id.toLowerCase() &&
-        ep.current_revision === s.destinationRevision + 1
-      )
-        return { kind: "active", revision: ep.current_revision };
+      if (ep.verified_challenge === s.id.toLowerCase())
+        return ep.current_revision === s.destinationRevision ||
+          ep.current_revision === s.destinationRevision + 1
+          ? { kind: "active", revision: ep.current_revision }
+          : { kind: "changed" };
       if (ep.current_revision !== s.destinationRevision)
         return { kind: "changed" };
       if (ep.current_revision >= 65) return { kind: "limit" };

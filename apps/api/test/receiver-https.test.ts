@@ -3,7 +3,10 @@ import { localTLS } from "../../../tests/fixtures/https-receiver.ts";
 import {
   readReceiverProof,
   receiverURL,
+  postReceiver,
 } from "../../../packages/webhooks/receiver-https.ts";
+import { signedHeaders } from "../../../packages/webhooks/signatures.ts";
+import { randomBytes, randomUUID } from "node:crypto";
 
 let fixture: Awaited<ReturnType<typeof localTLS>>;
 const hosts = new Set(["receiver.example.test", "wrong.example.test"]);
@@ -104,5 +107,40 @@ it("settles at the deadline even without a cancellation event, and never dials a
   } finally {
     late.resolve([]);
     vi.useRealTimers();
+  }
+});
+
+it("allows delivery after four seconds but never starts after its five-second budget or lease", async () => {
+  const body = Buffer.from("{}"),
+    headers = signedHeaders(randomBytes(32), randomUUID(), randomUUID(), body);
+  for (const [elapsed, expiredLease, expected] of [
+    [4500, false, true],
+    [5001, false, false],
+    [10, true, false],
+  ] as const) {
+    const dns = Promise.withResolvers<string[]>();
+    fixture.dns.mockImplementationOnce(() => dns.promise);
+    const before = fixture.dial.mock.calls.length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const result = postReceiver(
+        base + "/post",
+        hosts,
+        body,
+        "delivery",
+        async (start) =>
+          start(headers, expiredLease ? performance.now() - 1 : Infinity),
+      ).then(
+        (r) => r.status === 200,
+        () => false,
+      );
+      await vi.advanceTimersByTimeAsync(elapsed);
+      dns.resolve([fixture.address]);
+      expect(await result).toBe(expected);
+      expect(fixture.dial.mock.calls.length - before).toBe(expected ? 1 : 0);
+    } finally {
+      dns.resolve([]);
+      vi.useRealTimers();
+    }
   }
 });
