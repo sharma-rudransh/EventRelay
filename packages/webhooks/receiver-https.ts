@@ -69,6 +69,7 @@ export function receiverHosts() {
   );
 }
 export class ReceiverPolicyDenied extends Error {}
+export class ReceiverAddressDenied extends ReceiverPolicyDenied {}
 // A pre-upgrade verification allowlist authorized credential-free GETs only.
 export function deliveryHosts() {
   const approved = receiverHosts();
@@ -126,12 +127,12 @@ async function pinnedRequest<T>(
 
   async function read(target: URL): Promise<T> {
     const addresses = await resolver.resolve4(target.hostname + ".");
+    controller.signal.throwIfAborted();
     if (
-      controller.signal.aborted ||
       !addresses.length ||
       addresses.some((ip) => !isIPv4(ip) || excluded.check(ip, "ipv4"))
     )
-      throw new ReceiverPolicyDenied();
+      throw new ReceiverAddressDenied();
     const { promise, resolve, reject } = Promise.withResolvers<T>();
     const start = (signature: Headers | null, leaseDeadline = Infinity) => {
       controller.signal.throwIfAborted();

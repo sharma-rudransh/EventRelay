@@ -502,3 +502,86 @@ it("rejects an expired lease after DNS and lets the next lease deliver exactly o
     (await ep.history(event)).attempts.map((r) => r.signingRevision),
   ).toEqual([undefined, 1]);
 });
+
+it("requires a committed signing revision and a still-live lease before the first dial", async () => {
+  const ep = await endpoint(a, "dispatch.commit");
+  const url = `https://${fixture.host}/commit`;
+  trusted.set(url, ep.secret);
+  const proof = await ep.challenge(url);
+  await ep.check(proof);
+  await ep.activate(proof).expect(200);
+  const event = await ep.publish();
+  const { id } = await ep.history(event);
+  // Deferred triggers run at COMMIT, after a successful binding UPDATE.
+  // First reject the write; then let it commit with an expired lease.
+  await db.query(`
+    CREATE FUNCTION test_binding_boundary() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.number=1 THEN RAISE EXCEPTION 'fixture: binding commit failed'; END IF;
+      UPDATE deliveries SET available_at=clock_timestamp() WHERE id=NEW.delivery_id;
+      RETURN NULL;
+    END $$;
+    CREATE CONSTRAINT TRIGGER test_binding_boundary AFTER UPDATE ON delivery_attempts
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+      WHEN (OLD.signing_revision IS NULL AND NEW.signing_revision IS NOT NULL)
+      EXECUTE FUNCTION test_binding_boundary()`);
+  try {
+    const before = fixture.dial.mock.calls.length;
+    await poll();
+    expect(await ep.history(event)).toMatchObject({
+      state: "retry_wait",
+      attempts: [{ httpStatus: null }],
+    });
+    expect((await ep.history(event)).attempts[0]).not.toHaveProperty(
+      "signingRevision",
+    );
+    expect(fixture.dial.mock.calls.length).toBe(before);
+    await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+      id,
+    ]);
+    await poll();
+    expect((await ep.history(event)).attempts[1]).toMatchObject({
+      signingRevision: 1,
+      httpStatus: null,
+    });
+    expect(fixture.dial.mock.calls.length).toBe(before);
+  } finally {
+    await db.query(
+      "DROP TRIGGER test_binding_boundary ON delivery_attempts; DROP FUNCTION test_binding_boundary()",
+    );
+  }
+  await poll();
+  expect(await ep.history(event)).toMatchObject({ state: "delivered" });
+  expect(seen.filter((r) => r.event === event)).toHaveLength(1);
+});
+
+it("refuses the entire mixed DNS answer and lets another worker deliver on a fresh answer", async () => {
+  const ep = await endpoint(b, "dns.retry");
+  const url = `https://${fixture.host}/dns`;
+  trusted.set(url, ep.secret);
+  const proof = await ep.challenge(url);
+  await ep.check(proof);
+  await ep.activate(proof).expect(200);
+  const event = await ep.publish();
+  const before = fixture.dial.mock.calls.length;
+  fixture.dns.mockResolvedValueOnce([fixture.address, "127.0.0.1"]);
+  await poll();
+  expect(fixture.dial.mock.calls.length).toBe(before);
+  const history = await ep.history(event);
+  expect(history).toMatchObject({
+    state: "retry_wait",
+    attempts: [{ httpStatus: null }],
+  });
+  expect(history.attempts[0]).not.toHaveProperty("signingRevision");
+  await db.query("UPDATE deliveries SET available_at=now() WHERE id=$1", [
+    history.id,
+  ]);
+  await verifiedWorker(db, undefined, null)();
+  expect(await ep.history(event)).toMatchObject({
+    state: "delivered",
+    attempts: [{ httpStatus: null }, { httpStatus: 204, signingRevision: 1 }],
+  });
+  expect(seen.filter((r) => r.event === event)).toEqual([
+    expect.objectContaining({ url, id: history.id, valid: true }),
+  ]);
+});

@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import {
   admissionTransaction,
   fitsQueue,
@@ -100,18 +100,17 @@ type AttemptKey = {
   master_id: string;
   sealed: Buffer;
 };
-// Lock only for the local sign-and-start handoff, never DNS, TLS or the
-// receiver's response. NOWAIT lets a conflicting owner operation proceed.
-export function dispatchAttempt(
-  db: Pool,
+// Use the same authority and ownership checks before binding and before sending.
+async function lockAttempt(
+  tx: PoolClient,
   claim: Claim,
-  start: (key: AttemptKey, deadline: number) => void,
+  boundRevision: number | null,
 ) {
-  return transaction(db, async (tx) => {
-    const key = (
-      await tx.query<AttemptKey>(
-        `
-       SELECT d.organization_id AS org,d.endpoint_id AS endpoint,k.revision,k.master_id,k.sealed
+  return (
+    await tx.query<AttemptKey & { remaining: number }>(
+      `
+       SELECT d.organization_id AS org,d.endpoint_id AS endpoint,k.revision,k.master_id,k.sealed,
+         floor(extract(epoch FROM d.available_at-clock_timestamp())*1000)::int AS remaining
       FROM deliveries d JOIN destination_revisions r ON
         (r.organization_id,r.endpoint_id,r.revision)=(d.organization_id,d.endpoint_id,d.destination_revision)
       JOIN endpoints e ON e.organization_id=d.organization_id AND e.id=d.endpoint_id
@@ -119,24 +118,40 @@ export function dispatchAttempt(
        JOIN delivery_attempts a ON a.delivery_id=d.id AND a.number=d.attempt_count
       WHERE d.id=$1 AND d.state='processing' AND d.attempt_count=$2 AND NOT d.stop_after_attempt
         AND d.available_at>clock_timestamp() AND r.verified_challenge IS NOT NULL AND r.url=$3
-         AND e.retired_at IS NULL AND k.sealed IS NOT NULL AND a.outcome IS NULL AND a.signing_revision IS NULL
+         AND e.retired_at IS NULL AND k.sealed IS NOT NULL AND a.outcome IS NULL
+         AND a.signing_revision IS NOT DISTINCT FROM $4::int
        FOR SHARE OF e,k NOWAIT FOR UPDATE OF d,a NOWAIT`,
-        [claim.id, claim.attempt_count, claim.url],
-      )
-    ).rows[0];
-    if (!key) return false;
-    const before = performance.now();
-    const bound = (
-      await tx.query<{ remaining: number }>(
-        `
+      [claim.id, claim.attempt_count, claim.url, boundRevision],
+    )
+  ).rows[0];
+}
+
+export async function dispatchAttempt(
+  db: Pool,
+  claim: Claim,
+  start: (key: AttemptKey, deadline: number) => void,
+) {
+  const revision = await transaction(db, async (tx) => {
+    const key = await lockAttempt(tx, claim, null);
+    if (!key) return null;
+    const bound = await tx.query(
+      `
        UPDATE delivery_attempts a SET signing_revision=$3 FROM deliveries d
-       WHERE a.delivery_id=d.id AND d.id=$1 AND a.number=$2 AND d.available_at>clock_timestamp()
-       RETURNING floor(extract(epoch FROM d.available_at-clock_timestamp())*1000)::int AS remaining`,
-        [claim.id, claim.attempt_count, key.revision],
-      )
-    ).rows[0];
-    if (!bound) return false;
-    const deadline = before + bound.remaining;
+       WHERE a.delivery_id=d.id AND d.id=$1 AND a.number=$2 AND d.available_at>clock_timestamp()`,
+      [claim.id, claim.attempt_count, key.revision],
+    );
+    return bound.rowCount ? key.revision : null;
+  });
+  if (revision === null) return false;
+  // The audit record must survive loss of the dispatch transaction. Re-lock
+  // after its commit: rotation, revocation or lease expiry may have won the gap.
+  return transaction(db, async (tx) => {
+    const before = performance.now();
+    const key = await lockAttempt(tx, claim, revision);
+    if (!key) return false;
+    if (key.revision !== revision)
+      throw new Error("signing revision changed before dispatch");
+    const deadline = before + key.remaining;
     if (performance.now() >= deadline) throw Error("lease expired");
     start(key, deadline);
     return true;

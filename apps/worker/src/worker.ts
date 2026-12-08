@@ -21,6 +21,7 @@ import {
 import {
   postReceiver,
   deliveryHosts,
+  ReceiverAddressDenied,
   ReceiverPolicyDenied,
 } from "../../../packages/webhooks/receiver-https.ts";
 
@@ -136,9 +137,12 @@ export async function deliverOne(
           error instanceof ReceiverPolicyDenied
             ? "blocked_destination"
             : "endpoint_key_unavailable";
-        // A missing local wrapping key (including a rotation after claim) is
-        // retryable by another worker. A revoked DB key is authoritative.
-        blockedDestination = !(error instanceof SigningKeyUnavailable);
+        // A local DNS answer or unwrap failure can differ on the next worker.
+        // Reject this send, but only terminal policy/authority ends the job.
+        blockedDestination = !(
+          error instanceof SigningKeyUnavailable ||
+          error instanceof ReceiverAddressDenied
+        );
       } else if (status === null) reason = transportReason(error);
     }
   }
