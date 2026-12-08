@@ -9,9 +9,11 @@ export async function createOrganization(
   userId: string,
 ) {
   const result = await db.query<{ id: string }>(
-    `WITH org AS (INSERT INTO organizations (name) VALUES ($1) RETURNING id)
+    `WITH org AS (INSERT INTO organizations (name) VALUES ($1) RETURNING id), founder AS (
      INSERT INTO memberships (organization_id, user_id, role)
-     SELECT id, $2, 'owner' FROM org RETURNING organization_id AS id`,
+     SELECT id, $2, 'owner' FROM org RETURNING organization_id, user_id, role)
+     INSERT INTO membership_audit (organization_id,actor_id,target_id,action,role)
+     SELECT organization_id,user_id,user_id,'added',role FROM founder RETURNING organization_id AS id`,
     [name, userId],
   );
   return result.rows[0];
@@ -25,23 +27,6 @@ export async function listOrganizations(db: Pool, userId: string) {
       [userId],
     )
   ).rows;
-}
-
-export async function addMember(
-  db: Pool,
-  org: string,
-  owner: string,
-  member: string,
-) {
-  const result = await db.query(
-    `INSERT INTO memberships (organization_id, user_id, role)
-     SELECT organization_id, $3, 'member' FROM memberships
-     WHERE organization_id = $1 AND user_id = $2 AND role = 'owner'
-     AND EXISTS (SELECT 1 FROM "user" WHERE id = $3)
-     ON CONFLICT DO NOTHING RETURNING user_id`,
-    [org, owner, member],
-  );
-  return result.rowCount === 1;
 }
 
 function digest(token: string) {

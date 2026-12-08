@@ -6,6 +6,8 @@ import { createApp } from "../../../apps/api/src/app.ts";
 import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
 import { saveEvent } from "../src/records.ts";
+import { changeMember } from "../src/memberships.ts";
+import { createOrganization } from "../src/tenancy.ts";
 
 const schema = "tenancy_" + randomUUID().replaceAll("-", "");
 const admin = createPool();
@@ -623,4 +625,226 @@ it("bounds retained endpoints under concurrent creation and preserves retirement
     .set(header)
     .send({ type: "first" })
     .expect(201);
+});
+
+it("offboards only the selected membership and audits committed changes without revoking shared keys", async () => {
+  const org = await newOrg(owner),
+    other = await newOrg(member);
+  const root = `/v1/organizations/${org}`,
+    roster = root + "/members";
+  const add = () =>
+    client(owner).post(roster).set(header).send({ userId: member });
+  const remove = (actor: string | null) =>
+    client(actor).delete(`${roster}/${member}`).set(header);
+  const event = await saveEvent(pool, org, "team.test", {});
+  const { body: key } = await client(owner)
+    .post(root + "/keys")
+    .set(header)
+    .send({ name: "Shared reader", scope: "events:read" })
+    .expect(201);
+  const sharedRead = () =>
+    client(null)
+      .get(`/v1/events/${event}`)
+      .set("Authorization", "Bearer " + key.token);
+  await add().expect(201);
+  await add().expect(404);
+  await client(null).get(roster).expect(401);
+  await remove(null).expect(401);
+  for (const actor of [member, outsider]) {
+    await client(actor).get(roster).expect(404);
+    await remove(actor).expect(404);
+    await client(actor)
+      .post(roster)
+      .set(header)
+      .send({ userId: outsider })
+      .expect(404);
+  }
+  const { body: page } = await client(owner)
+    .get(roster)
+    .expect("Cache-Control", "no-store")
+    .expect(200);
+  expect(page.nextAfter).toBeNull();
+  expect(page.items).toHaveLength(2);
+  expect(page.items).toEqual(
+    expect.arrayContaining([
+      { userId: owner, name: "Integration test", role: "owner" },
+      { userId: member, name: "Integration test", role: "member" },
+    ]),
+  );
+  await client(owner).delete(`${roster}/${member}`).expect(403);
+  await client(member)
+    .get(root + "/dashboard")
+    .expect(200);
+  await remove(owner).expect(204);
+  await client(member)
+    .get(root + "/dashboard")
+    .expect(404);
+  await client(member)
+    .get(root + "/deliveries")
+    .expect(404);
+  await client(member).get(`/v1/organizations/${other}/dashboard`).expect(200);
+  const { body: orgs } = await client(member)
+    .get("/v1/organizations")
+    .expect(200);
+  expect(orgs.map((o: { id: string }) => o.id)).not.toContain(org);
+  await remove(owner).expect(404);
+  await sharedRead().expect(200);
+  await client(owner).delete(`${root}/keys/${key.id}`).set(header).expect(204);
+  await sharedRead().expect(401);
+  const { rows } = await pool.query(
+    `SELECT actor_id,target_id,action,role,recorded_at FROM membership_audit WHERE organization_id=$1 ORDER BY id`,
+    [org],
+  );
+  expect(rows).toEqual([
+    {
+      actor_id: owner,
+      target_id: owner,
+      action: "added",
+      role: "owner",
+      recorded_at: expect.any(Date),
+    },
+    {
+      actor_id: owner,
+      target_id: member,
+      action: "added",
+      role: "member",
+      recorded_at: expect.any(Date),
+    },
+    {
+      actor_id: owner,
+      target_id: member,
+      action: "removed",
+      role: "member",
+      recorded_at: expect.any(Date),
+    },
+  ]);
+});
+
+it("rolls back membership and founder changes when audit storage rejects a write", async () => {
+  const org = await newOrg(owner);
+  expect(await changeMember(pool, org, owner, member, "added")).toBe(201);
+  const name = randomUUID();
+  // Inject a failure only in this suite's schema, after existing audit rows.
+  await pool.query(
+    "ALTER TABLE membership_audit ADD CONSTRAINT test_reject_audit CHECK (false) NOT VALID",
+  );
+  try {
+    await expect(
+      changeMember(pool, org, owner, member, "removed"),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      changeMember(pool, org, owner, outsider, "added"),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(createOrganization(pool, name, owner)).rejects.toMatchObject({
+      code: "23514",
+    });
+  } finally {
+    await pool.query(
+      "ALTER TABLE membership_audit DROP CONSTRAINT test_reject_audit",
+    );
+  }
+  expect(
+    (await pool.query("SELECT id FROM organizations WHERE name=$1", [name]))
+      .rowCount,
+  ).toBe(0);
+  const { body } = await client(owner)
+    .get(`/v1/organizations/${org}/members`)
+    .expect(200);
+  expect(body.items.map((m: { userId: string }) => m.userId).sort()).toEqual(
+    [owner, member].sort(),
+  );
+  expect(
+    (
+      await pool.query(
+        "SELECT id FROM membership_audit WHERE organization_id=$1",
+        [org],
+      )
+    ).rowCount,
+  ).toBe(2);
+});
+
+it("bounds roster pages and checks ownership even for an exhausted cursor", async () => {
+  const org = await newOrg(owner),
+    roster = `/v1/organizations/${org}/members`;
+  await pool.query(
+    `WITH users AS (
+      INSERT INTO "user"(id,name,email,"emailVerified")
+      SELECT 'roster-'||i,'Roster','roster-'||i||'@example.test',false FROM generate_series(1,52) i RETURNING id
+    ) INSERT INTO memberships SELECT $1,id,'member' FROM users`,
+    [org],
+  );
+  const { body: first } = await client(owner).get(roster).expect(200);
+  expect(first.items).toHaveLength(50);
+  expect(first.nextAfter).toBe(first.items.at(-1).userId);
+  const { body: second } = await client(owner)
+    .get(roster)
+    .query({ after: first.nextAfter })
+    .expect(200);
+  expect(second.items).toHaveLength(3);
+  expect(second.nextAfter).toBeNull();
+  expect(
+    new Set([...first.items, ...second.items].map((m) => m.userId)).size,
+  ).toBe(53);
+  const end = { after: second.items.at(-1).userId };
+  await client(owner)
+    .get(roster)
+    .query(end)
+    .expect(200, { items: [], nextAfter: null });
+  await client(outsider).get(roster).query(end).expect(404);
+  await client(owner)
+    .get(roster)
+    .query({ after: "x".repeat(129) })
+    .expect(400);
+});
+
+it("keeps a last owner when two owners concurrently remove their own memberships", async () => {
+  const org = await newOrg(owner),
+    roster = `/v1/organizations/${org}/members`;
+  // No supported role-promotion API: seed the two-owner starting condition.
+  await pool.query("INSERT INTO memberships VALUES ($1,$2,'owner')", [
+    org,
+    outsider,
+  ]);
+  const leave = (actor: string) =>
+    client(actor).delete(`${roster}/${actor}`).set(header);
+  const holder = await pool.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query(
+      "SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE",
+      [org],
+    );
+    await leave(owner)
+      .expect("Retry-After", "1")
+      .expect(429, { error: "admission_busy" });
+    await leave(member).expect(404);
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
+  const actors = [owner, outsider];
+  const responses = await Promise.all(actors.map(leave));
+  for (const [i, r] of responses.entries()) {
+    if (r.status === 429) responses[i] = await leave(actors[i]);
+  }
+  expect(responses.map((r) => r.status).sort()).toEqual([204, 409]);
+  const remaining = actors[responses.findIndex((r) => r.status === 409)];
+  await leave(remaining).expect(409, { error: "last_owner" });
+  const removed = actors.find((a) => a !== remaining)!;
+  await client(removed)
+    .delete(`${roster}/${remaining}`)
+    .set(header)
+    .expect(404);
+  const { body: page } = await client(remaining).get(roster).expect(200);
+  expect(page.items).toEqual([
+    { userId: remaining, name: "Integration test", role: "owner" },
+  ]);
+  expect(
+    (
+      await pool.query(
+        "SELECT actor_id,target_id,role FROM membership_audit WHERE organization_id=$1 AND action='removed'",
+        [org],
+      )
+    ).rows,
+  ).toEqual([{ actor_id: removed, target_id: removed, role: "owner" }]);
 });

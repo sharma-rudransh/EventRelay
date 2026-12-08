@@ -367,11 +367,51 @@ paths:
   /v1/organizations/{org}/members:
     parameters:
       - $ref: "#/components/parameters/org"
+    get:
+      summary: List organization members as an owner
+      description: Returns up to 50 members in user ID order. Pass nextAfter as after to continue. Membership and authorization are read again on each page.
+      security:
+        - Session: []
+      parameters:
+        - in: query
+          name: after
+          schema: { type: string, maxLength: 128 }
+          description: Exclusive user ID from the preceding page.
+      responses:
+        "200":
+          description: A page of members, with no email addresses or credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextAfter]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [userId, name, role]
+                      properties:
+                        userId: { type: string }
+                        name: { type: string, maxLength: 128 }
+                        role: { type: string, enum: [owner, member] }
+                  nextAfter: { type: string, nullable: true }
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "500":
+          $ref: "#/components/responses/InternalError"
     post:
       summary: Add a member as the owner
       security:
         - Session: []
       responses:
+        "429":
+          $ref: "#/components/responses/Status429"
         "500":
           $ref: "#/components/responses/InternalError"
         "201":
@@ -417,6 +457,37 @@ paths:
                   maxLength: 128
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/members/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - in: path
+        name: userId
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 128 }
+    delete:
+      summary: Remove a membership as an owner
+      description: Removes only this organization's grant. The user keeps their account, sessions and other memberships. Organization API keys remain valid until explicitly revoked.
+      security:
+        - Session: []
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+      responses:
+        "204":
+          description: Membership removed and audit record committed.
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          description: Membership unavailable or caller is not an owner of the organization.
+        "409":
+          description: "last_owner: removing this owner would leave the organization without an owner."
+        "429":
+          $ref: "#/components/responses/Status429"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /v1/organizations/{org}/keys:
     parameters:
       - $ref: "#/components/parameters/org"
