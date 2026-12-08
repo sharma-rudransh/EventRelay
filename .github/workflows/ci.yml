@@ -53,9 +53,12 @@ jobs:
           node scripts/check-delivery.mjs --check-worker-recovery
           # Browser fixtures use the same peer as the delivery smoke tests.
           docker compose --profile app up -d --no-deps --force-recreate --wait api
+          # Exercise the built dashboard against an isolated schema and a recoverable receiver.
+          docker compose --profile app cp api:/app/apps/dashboard/out apps/dashboard/out
+          npx playwright install --with-deps chromium
+          npm run test:inbox
       - name: Verify dashboard retry and disconnect recovery
         run: |
-          npx playwright install --with-deps chromium
           npm run test:browser
       - name: Measure a small three-worker release run
         run: npm run check:release -- 9

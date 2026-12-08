@@ -16,6 +16,7 @@
     "check:retry-outages": "node --env-file-if-exists=.env scripts/check-retry-outages.mjs",
     "build:dashboard": "npm run build --workspace @eventrelay/dashboard",
     "test:browser": "playwright test",
+    "test:inbox": "node --env-file-if-exists=.env node_modules/@playwright/test/cli.js test --config tests/inbox/playwright.config.ts",
     "format": "prettier --ignore-path .gitignore --write .",
     "format:check": "prettier --ignore-path .gitignore --check .",
     "start:api": "npm run start --workspace @eventrelay/api",
