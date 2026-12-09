@@ -75,7 +75,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
         },
         200,
       );
-    await account(page.request);
+    const { user: owner } = await account(page.request);
     const { user } = await account(member.request);
     const orgs = "/v1/organizations";
     const { id: org } = await post(
@@ -94,6 +94,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     const roster = await page.request.get(origin + root + "/members");
     expect(roster.status()).toBe(200);
     await post(page.request, root + "/members", { userId: user.id }, 201, {
+      "X-EventRelay-Expected-User": owner.id,
       "X-EventRelay-Roster-Version": (await roster.json()).version,
     });
     for (const type of ["invoice.closed", "invoice.closed", "invoice.new"]) {

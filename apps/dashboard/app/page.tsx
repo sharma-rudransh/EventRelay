@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Activity, ArrowRight, Waypoints, Webhook, Radio } from "lucide-react";
 import { Workspace } from "./workspace";
+import { AccountId } from "./account-id";
 import { api, ApiError, memberships, message, type Org } from "./client";
 import type { Submission, SubmissionRecovery } from "./send-event";
 function Brand() {
@@ -148,6 +149,7 @@ export default function Page() {
               }
             : undefined
         }
+        accountId={userId}
         org={orgs.find((o) => o.id === org)!}
         orgs={orgs}
         selectOrg={setOrg}
@@ -257,6 +259,19 @@ export default function Page() {
                 <ArrowRight size={16} />
               </button>
             </form>
+            {screen === "org" && userId && (
+              <section className="join-team">
+                <h3>Joining an existing team?</h3>
+                <p>
+                  Share your account ID with an owner. Once they add you, check
+                  for access here.
+                </p>
+                <AccountId id={userId} />
+                <button className="link" onClick={() => void load()}>
+                  Check for workspace access
+                </button>
+              </section>
+            )}
             {screen === "auth" && registration === "open" && (
               <button
                 className="link"

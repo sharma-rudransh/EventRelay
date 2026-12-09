@@ -59,6 +59,10 @@ async function newOrg(user: string) {
 }
 
 const versionHeader = "X-EventRelay-Roster-Version";
+const actorHeader = "X-EventRelay-Expected-User";
+function reviewed(version: string, actor = owner) {
+  return { [versionHeader]: version, [actorHeader]: actor };
+}
 async function rosterVersion(org: string, actor = owner): Promise<string> {
   const page = await client(actor)
     .get(`/v1/organizations/${org}/members`)
@@ -196,13 +200,13 @@ it("restricts organization visibility and membership administration", async () =
   const org = await newOrg(owner);
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
-    .set(versionHeader, await rosterVersion(org))
+    .set(reviewed(await rosterVersion(org)))
     .set(header)
     .send({ userId: randomUUID() })
     .expect(404);
   await client(outsider)
     .post(`/v1/organizations/${org}/members`)
-    .set(versionHeader, randomUUID())
+    .set(reviewed(randomUUID(), outsider))
     .set(header)
     .send({ userId: outsider })
     .expect(404);
@@ -210,7 +214,7 @@ it("restricts organization visibility and membership administration", async () =
   expect(invisible.body).toEqual([]);
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
-    .set(versionHeader, await rosterVersion(org))
+    .set(reviewed(await rosterVersion(org)))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -261,7 +265,7 @@ it("keeps key administration private to the target organization's owner", async 
   const path = `/v1/organizations/${org}/keys`;
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
-    .set(versionHeader, await rosterVersion(org))
+    .set(reviewed(await rosterVersion(org)))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -335,7 +339,7 @@ it("publishes from an owner session with normal fan-out, duplicate handling and 
       .set("X-EventRelay-Expected-User", user ?? owner);
   await client(owner)
     .post(`${root}/members`)
-    .set(versionHeader, await rosterVersion(org))
+    .set(reviewed(await rosterVersion(org)))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -650,13 +654,13 @@ it("offboards only the selected membership and audits committed changes without 
     client(owner)
       .post(roster)
       .set(header)
-      .set(versionHeader, version)
+      .set(reviewed(version))
       .send({ userId: member });
   const remove = (actor: string | null) =>
     client(actor)
       .delete(`${roster}/${member}`)
       .set(header)
-      .set(versionHeader, version);
+      .set(reviewed(version, actor ?? owner));
   const event = await saveEvent(pool, org, "team.test", {});
   const { body: key } = await client(owner)
     .post(root + "/keys")
@@ -677,7 +681,7 @@ it("offboards only the selected membership and audits committed changes without 
     await remove(actor).expect(404);
     await client(actor)
       .post(roster)
-      .set(versionHeader, version)
+      .set(reviewed(version, actor))
       .set(header)
       .send({ userId: outsider })
       .expect(404);
@@ -805,19 +809,24 @@ it("rejects delayed add and remove retries even after the roster looks the same 
     client(owner)
       .post(path)
       .set(header)
-      .set(versionHeader, version)
+      .set(reviewed(version))
       .send({ userId: member });
   const remove = (version: string) =>
     client(owner)
       .delete(`${path}/${member}`)
       .set(header)
-      .set(versionHeader, version);
+      .set(reviewed(version));
   await client(owner)
     .post(path)
     .set(header)
+    .set(actorHeader, owner)
     .send({ userId: member })
     .expect(428);
-  await client(owner).delete(`${path}/${member}`).set(header).expect(428);
+  await client(owner)
+    .delete(`${path}/${member}`)
+    .set(header)
+    .set(actorHeader, owner)
+    .expect(428);
   await add("not-a-version").expect(400);
   const initial = await rosterVersion(org);
   await add(initial).expect(201); // Treat this response as lost.
@@ -838,6 +847,55 @@ it("rejects delayed add and remove retries even after the roster looks the same 
   ).toBe(4);
 });
 
+it("refuses another owner's roster decision without changing membership, version or audit", async () => {
+  const org = await newOrg(owner);
+  await pool.query("INSERT INTO memberships VALUES ($1,$2,'owner')", [
+    org,
+    outsider,
+  ]);
+  const path = `/v1/organizations/${org}/members`;
+  const before = (await client(owner).get(path).expect(200)).body;
+  const audit = async () =>
+    (
+      await pool.query(
+        "SELECT * FROM membership_audit WHERE organization_id=$1 ORDER BY id",
+        [org],
+      )
+    ).rows;
+  const records = await audit();
+  // Both sessions can administer this exact version. Without the actor check,
+  // either decision is valid: member is absent and owner is not the last owner.
+  for (const expected of [undefined, owner]) {
+    const headers = {
+      ...header,
+      [versionHeader]: before.version,
+      ...(expected && { [actorHeader]: expected }),
+    };
+    await client(outsider)
+      .post(path)
+      .set(headers)
+      .send({ userId: member })
+      .expect(412, { error: "session_account_mismatch" });
+    await client(outsider)
+      .delete(`${path}/${owner}`)
+      .set(headers)
+      .expect(412, { error: "session_account_mismatch" });
+  }
+  expect((await client(outsider).get(path).expect(200)).body).toEqual(before);
+  expect(await audit()).toEqual(records);
+  await client(outsider)
+    .post(path)
+    .set(header)
+    .set(reviewed(before.version, outsider))
+    .send({ userId: member })
+    .expect(201);
+  expect((await audit()).at(-1)).toMatchObject({
+    actor_id: outsider,
+    target_id: member,
+    action: "added",
+  });
+});
+
 it("orders in-flight key issuance and owner removal before the post-removal inventory", async () => {
   const org = await newOrg(owner);
   await pool.query("INSERT INTO memberships VALUES ($1,$2,'owner')", [
@@ -855,7 +913,7 @@ it("orders in-flight key issuance and owner removal before the post-removal inve
     client(owner)
       .delete(`${root}/members/${outsider}`)
       .set(header)
-      .set(versionHeader, version);
+      .set(reviewed(version));
   const holder = await pool.connect();
   const {
     rows: [{ pid }],
@@ -948,7 +1006,7 @@ it("keeps a last owner when two owners concurrently remove their own memberships
     client(actor)
       .delete(`${roster}/${actor}`)
       .set(header)
-      .set(versionHeader, version);
+      .set(reviewed(version, actor));
   const holder = await pool.connect();
   try {
     await holder.query("BEGIN");
@@ -976,7 +1034,7 @@ it("keeps a last owner when two owners concurrently remove their own memberships
   const removed = actors.find((a) => a !== remaining)!;
   await client(removed)
     .delete(`${roster}/${remaining}`)
-    .set(versionHeader, version)
+    .set(reviewed(version, removed))
     .set(header)
     .expect(404);
   const { body: page } = await client(remaining).get(roster).expect(200);

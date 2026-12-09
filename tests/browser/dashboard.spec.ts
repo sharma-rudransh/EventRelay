@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { checkTeamFlow } from "./team-flow.ts";
 import {
   test,
   expect,
@@ -65,6 +66,19 @@ async function checkStaleTab(
   await page.route(`**${root}/dashboard*`, (r) =>
     r.fulfill({ json: lastSnapshot }),
   );
+  const team = await page.context().newPage();
+  await team.route(`**${root}/dashboard*`, (r) =>
+    r.fulfill({ json: lastSnapshot }),
+  );
+  await team.goto("/");
+  await team.getByRole("button", { name: "Team", exact: true }).click();
+  await team
+    .getByRole("listitem")
+    .filter({ hasText: second })
+    .getByRole("button")
+    .click();
+  const confirm = team.getByRole("button", { name: "Confirm removal" });
+  await expect(confirm).toBeVisible();
   const otherTab = await page.context().newPage();
   await otherTab.goto("/");
   await otherTab.getByRole("button", { name: "Sign out" }).click();
@@ -76,6 +90,30 @@ async function checkStaleTab(
   await expect(
     otherTab.getByRole("button", { name: "Events", exact: true }),
   ).toBeVisible();
+  const rejected = team.waitForResponse(
+    (r) =>
+      r.request().method() === "DELETE" &&
+      r.url().endsWith(`/members/${second}`),
+  );
+  const refreshed = team.waitForResponse(
+    (r) => r.url().endsWith("/v1/organizations") && r.status() === 200,
+  );
+  await confirm.click();
+  const refusalResponse = await rejected;
+  expect(
+    refusalResponse.request().headers()["x-eventrelay-expected-user"],
+  ).toBe(first);
+  expect(refusalResponse.status()).toBe(412);
+  expect(await refusalResponse.json()).toEqual({
+    error: "session_account_mismatch",
+  });
+  expect(await (await refreshed).headerValue("x-eventrelay-user-id")).toBe(
+    second,
+  );
+  await expect(confirm).toHaveCount(0);
+  await team.getByRole("button", { name: "Team", exact: true }).click();
+  await expect(team.getByLabel("Your account ID")).toHaveValue(second);
+  await team.close();
   const refresh = page.waitForResponse(
     (r) => r.url().endsWith("/v1/organizations") && r.status() === 200,
   );
@@ -606,7 +644,7 @@ test("long organization names truncate and switching organizations works in both
 test("members can inspect but cannot run owner actions, including a stale tab's publish retry", async ({
   request,
   page,
-  playwright,
+  browser,
   baseURL,
 }) => {
   const owner = await account(request);
@@ -623,7 +661,8 @@ test("members can inspect but cannot run owner actions, including a stale tab's 
       data: { type: "private.event" },
     })
   ).json();
-  const peer = await playwright.request.newContext({ baseURL });
+  const peerContext = await browser.newContext({ baseURL });
+  const peer = peerContext.request;
   try {
     expect((await peer.get(path + "/dashboard")).status()).toBe(401);
     const credentials = {
@@ -632,19 +671,13 @@ test("members can inspect but cannot run owner actions, including a stale tab's 
     };
     const user = await account(peer, credentials);
     expect((await peer.get(path + "/dashboard")).status()).toBe(404);
-    expect(
-      (
-        await request.post(path + "/members", {
-          headers: {
-            ...headers,
-            "X-EventRelay-Roster-Version": (
-              await (await request.get(path + "/members")).json()
-            ).version,
-          },
-          data: { userId: user },
-        })
-      ).status(),
-    ).toBe(201);
+    await page.context().addCookies((await request.storageState()).cookies);
+    const otherId = await checkTeamFlow(
+      page,
+      await peerContext.newPage(),
+      path,
+      user,
+    );
     expect((await peer.get(path + "/dashboard")).status()).toBe(200);
     expect(
       (
@@ -666,13 +699,7 @@ test("members can inspect but cannot run owner actions, including a stale tab's 
     const accepted = await request.post(path + "/lab", body);
     expect(accepted.status()).toBe(202);
     const { id: event } = await accepted.json();
-    const other = await (
-      await peer.post("/v1/organizations", {
-        headers,
-        data: { name: "Separate workspace" },
-      })
-    ).json();
-    const foreign = "/v1/organizations/" + other.id;
+    const foreign = "/v1/organizations/" + otherId;
     expect((await peer.post(foreign + "/lab", body)).status()).toBe(404);
     expect(
       await (await peer.get(foreign + "/dashboard?event=" + event)).json(),
@@ -693,6 +720,6 @@ test("members can inspect but cannot run owner actions, including a stale tab's 
     await page.context().addCookies((await request.storageState()).cookies);
     await checkStaleTab(page, path, owner, user, credentials);
   } finally {
-    await peer.dispose();
+    await peerContext.close();
   }
 });

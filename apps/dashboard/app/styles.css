@@ -1246,3 +1246,71 @@ form {
     transition: none;
   }
 }
+.account-id,
+.team-pager,
+.team-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.account-id label {
+  flex: 0 1 34ch;
+  min-width: 0;
+}
+.account-id input {
+  width: 100%;
+  font-family: monospace;
+}
+.account-id small {
+  flex-basis: 100%;
+}
+.team-identity,
+.join-team {
+  margin-top: 20px;
+}
+.team-identity {
+  padding: 18px 20px;
+}
+.team-identity .account-id {
+  margin-top: 12px;
+}
+.team-roster > p,
+.team-pager {
+  margin: 12px 20px;
+}
+.team-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+}
+.team-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+}
+.team-person {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.team-person small {
+  margin-inline-start: 8px;
+  color: var(--muted);
+}
+.team-person code {
+  display: block;
+  margin-top: 4px;
+}
+.team-confirm {
+  align-items: center;
+}
+@media (max-width: 480px) {
+  .shell[data-compact="false"] .sidebar nav {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

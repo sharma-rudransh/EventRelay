@@ -220,11 +220,7 @@ paths:
         - Session: []
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
-        - name: X-EventRelay-Expected-User
-          in: header
-          required: true
-          description: Account ID returned by the memberships request when the workspace opened. Send the same value on retry. The session independently establishes identity and ownership.
-          schema: { type: string }
+        - $ref: "#/components/parameters/ExpectedUser"
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         $ref: "#/components/requestBodies/EventPublish"
@@ -413,7 +409,7 @@ paths:
           $ref: "#/components/responses/InternalError"
     post:
       summary: Add a member as the owner
-      description: Use the roster version reviewed for this decision. Keep it unchanged when retrying a request.
+      description: Use the account ID and roster version reviewed for this decision. Keep both unchanged when retrying a request.
       security:
         - Session: []
       responses:
@@ -469,6 +465,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
         - $ref: "#/components/parameters/RosterVersion"
+        - $ref: "#/components/parameters/ExpectedUser"
   /v1/organizations/{org}/members/{userId}:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -484,6 +481,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
         - $ref: "#/components/parameters/RosterVersion"
+        - $ref: "#/components/parameters/ExpectedUser"
       responses:
         "204":
           description: Membership removed and audit record committed.
@@ -1322,6 +1320,12 @@ components:
       schema:
         type: string
         pattern: ^[A-Za-z0-9._:-]{1,128}$
+    ExpectedUser:
+      name: X-EventRelay-Expected-User
+      in: header
+      required: true
+      description: Account ID returned in X-EventRelay-User-ID by GET /v1/organizations when the workspace opened. Keep it unchanged on retry. The session independently establishes identity.
+      schema: { type: string }
     RosterVersion:
       name: X-EventRelay-Roster-Version
       in: header
@@ -1415,7 +1419,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     RosterChanged:
-      description: "roster_changed: no change applied. Read the current roster and make a new decision."
+      description: "No change applied. On session_account_mismatch (missing or different expected user), reload the account and roster. On roster_changed, reread the roster. Make a new decision before resubmitting."
     RosterVersionRequired:
       description: "roster_version_required: supply X-EventRelay-Roster-Version."
     Status429:
