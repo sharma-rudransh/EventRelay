@@ -367,11 +367,62 @@ paths:
   /v1/organizations/{org}/members:
     parameters:
       - $ref: "#/components/parameters/org"
+    get:
+      summary: List organization members as an owner
+      description: Returns up to 50 members in user ID order. Pass nextAfter as after to continue. Membership and authorization are read again on each page.
+      security:
+        - Session: []
+      parameters:
+        - in: query
+          name: after
+          schema: { type: string, maxLength: 128 }
+          description: Exclusive user ID from the preceding page.
+      responses:
+        "200":
+          description: A page of members, with no email addresses or credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextAfter, version]
+                properties:
+                  version:
+                    {
+                      type: string,
+                      format: uuid,
+                      description: Membership version at the time this page was read.,
+                    }
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [userId, name, role]
+                      properties:
+                        userId: { type: string }
+                        name: { type: string, maxLength: 128 }
+                        role: { type: string, enum: [owner, member] }
+                  nextAfter: { type: string, nullable: true }
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "500":
+          $ref: "#/components/responses/InternalError"
     post:
       summary: Add a member as the owner
+      description: Use the roster version reviewed for this decision. Keep it unchanged when retrying a request.
       security:
         - Session: []
       responses:
+        "429":
+          $ref: "#/components/responses/Status429"
+        "412":
+          $ref: "#/components/responses/RosterChanged"
+        "428":
+          $ref: "#/components/responses/RosterVersionRequired"
         "500":
           $ref: "#/components/responses/InternalError"
         "201":
@@ -417,6 +468,43 @@ paths:
                   maxLength: 128
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+        - $ref: "#/components/parameters/RosterVersion"
+  /v1/organizations/{org}/members/{userId}:
+    parameters:
+      - $ref: "#/components/parameters/org"
+      - in: path
+        name: userId
+        required: true
+        schema: { type: string, minLength: 1, maxLength: 128 }
+    delete:
+      summary: Remove a membership as an owner
+      description: Removes only this organization's grant. The user keeps their account, sessions and other memberships. Organization API keys remain valid until explicitly revoked.
+      security:
+        - Session: []
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+        - $ref: "#/components/parameters/RosterVersion"
+      responses:
+        "204":
+          description: Membership removed and audit record committed.
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          description: Membership unavailable or caller is not an owner of the organization.
+        "409":
+          description: "last_owner: removing this owner would leave the organization without an owner."
+        "412":
+          $ref: "#/components/responses/RosterChanged"
+        "428":
+          $ref: "#/components/responses/RosterVersionRequired"
+        "429":
+          $ref: "#/components/responses/Status429"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /v1/organizations/{org}/keys:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -454,6 +542,8 @@ paths:
       security:
         - Session: []
       responses:
+        "429":
+          $ref: "#/components/responses/Status429"
         "500":
           $ref: "#/components/responses/InternalError"
         "201":
@@ -1232,6 +1322,12 @@ components:
       schema:
         type: string
         pattern: ^[A-Za-z0-9._:-]{1,128}$
+    RosterVersion:
+      name: X-EventRelay-Roster-Version
+      in: header
+      required: true
+      description: Send the version from the roster page used to decide this change.
+      schema: { type: string, format: uuid }
     MutationHeader:
       name: X-EventRelay-Request
       in: header
@@ -1318,6 +1414,10 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    RosterChanged:
+      description: "roster_changed: no change applied. Read the current roster and make a new decision."
+    RosterVersionRequired:
+      description: "roster_version_required: supply X-EventRelay-Roster-Version."
     Status429:
       description: Admission busy, rate limit or queue full
       content:

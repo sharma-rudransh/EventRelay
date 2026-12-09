@@ -193,6 +193,8 @@ try {
       "014_endpoint_signing_keys.sql",
       "015_endpoint_key_rotations.sql",
       "016_verified_delivery.sql",
+      "017_membership_audit.sql",
+      "018_membership_version.sql",
     ]);
     const fanout = async (db, id) =>
       (

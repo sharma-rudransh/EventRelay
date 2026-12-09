@@ -635,7 +635,12 @@ test("members can inspect but cannot run owner actions, including a stale tab's 
     expect(
       (
         await request.post(path + "/members", {
-          headers,
+          headers: {
+            ...headers,
+            "X-EventRelay-Roster-Version": (
+              await (await request.get(path + "/members")).json()
+            ).version,
+          },
           data: { userId: user },
         })
       ).status(),

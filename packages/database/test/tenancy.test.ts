@@ -6,6 +6,8 @@ import { createApp } from "../../../apps/api/src/app.ts";
 import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
 import { saveEvent } from "../src/records.ts";
+import { changeMember } from "../src/memberships.ts";
+import { createOrganization } from "../src/tenancy.ts";
 
 const schema = "tenancy_" + randomUUID().replaceAll("-", "");
 const admin = createPool();
@@ -54,6 +56,14 @@ async function newOrg(user: string) {
     .expect(201);
   const id: string = result.body.id;
   return id;
+}
+
+const versionHeader = "X-EventRelay-Roster-Version";
+async function rosterVersion(org: string, actor = owner): Promise<string> {
+  const page = await client(actor)
+    .get(`/v1/organizations/${org}/members`)
+    .expect(200);
+  return page.body.version;
 }
 
 beforeAll(async () => {
@@ -186,11 +196,13 @@ it("restricts organization visibility and membership administration", async () =
   const org = await newOrg(owner);
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: randomUUID() })
     .expect(404);
   await client(outsider)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, randomUUID())
     .set(header)
     .send({ userId: outsider })
     .expect(404);
@@ -198,6 +210,7 @@ it("restricts organization visibility and membership administration", async () =
   expect(invisible.body).toEqual([]);
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -248,6 +261,7 @@ it("keeps key administration private to the target organization's owner", async 
   const path = `/v1/organizations/${org}/keys`;
   await client(owner)
     .post(`/v1/organizations/${org}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -321,6 +335,7 @@ it("publishes from an owner session with normal fan-out, duplicate handling and 
       .set("X-EventRelay-Expected-User", user ?? owner);
   await client(owner)
     .post(`${root}/members`)
+    .set(versionHeader, await rosterVersion(org))
     .set(header)
     .send({ userId: member })
     .expect(201);
@@ -623,4 +638,357 @@ it("bounds retained endpoints under concurrent creation and preserves retirement
     .set(header)
     .send({ type: "first" })
     .expect(201);
+});
+
+it("offboards only the selected membership and audits committed changes without revoking shared keys", async () => {
+  const org = await newOrg(owner),
+    other = await newOrg(member);
+  const root = `/v1/organizations/${org}`,
+    roster = root + "/members";
+  let version = await rosterVersion(org);
+  const add = () =>
+    client(owner)
+      .post(roster)
+      .set(header)
+      .set(versionHeader, version)
+      .send({ userId: member });
+  const remove = (actor: string | null) =>
+    client(actor)
+      .delete(`${roster}/${member}`)
+      .set(header)
+      .set(versionHeader, version);
+  const event = await saveEvent(pool, org, "team.test", {});
+  const { body: key } = await client(owner)
+    .post(root + "/keys")
+    .set(header)
+    .send({ name: "Shared reader", scope: "events:read" })
+    .expect(201);
+  const sharedRead = () =>
+    client(null)
+      .get(`/v1/events/${event}`)
+      .set("Authorization", "Bearer " + key.token);
+  await add().expect(201);
+  version = await rosterVersion(org);
+  await add().expect(404);
+  await client(null).get(roster).expect(401);
+  await remove(null).expect(401);
+  for (const actor of [member, outsider]) {
+    await client(actor).get(roster).expect(404);
+    await remove(actor).expect(404);
+    await client(actor)
+      .post(roster)
+      .set(versionHeader, version)
+      .set(header)
+      .send({ userId: outsider })
+      .expect(404);
+  }
+  const { body: page } = await client(owner)
+    .get(roster)
+    .expect("Cache-Control", "no-store")
+    .expect(200);
+  expect(page.nextAfter).toBeNull();
+  expect(page.items).toHaveLength(2);
+  expect(page.items).toEqual(
+    expect.arrayContaining([
+      { userId: owner, name: "Integration test", role: "owner" },
+      { userId: member, name: "Integration test", role: "member" },
+    ]),
+  );
+  await client(owner).delete(`${roster}/${member}`).expect(403);
+  await client(member)
+    .get(root + "/dashboard")
+    .expect(200);
+  await remove(owner).expect(204);
+  await client(member)
+    .get(root + "/dashboard")
+    .expect(404);
+  await client(member)
+    .get(root + "/deliveries")
+    .expect(404);
+  await client(member).get(`/v1/organizations/${other}/dashboard`).expect(200);
+  const { body: orgs } = await client(member)
+    .get("/v1/organizations")
+    .expect(200);
+  expect(orgs.map((o: { id: string }) => o.id)).not.toContain(org);
+  version = await rosterVersion(org);
+  await remove(owner).expect(404);
+  await sharedRead().expect(200);
+  await client(owner).delete(`${root}/keys/${key.id}`).set(header).expect(204);
+  await sharedRead().expect(401);
+  const { rows } = await pool.query(
+    `SELECT actor_id,target_id,action,role,recorded_at FROM membership_audit WHERE organization_id=$1 ORDER BY id`,
+    [org],
+  );
+  expect(rows).toEqual([
+    {
+      actor_id: owner,
+      target_id: owner,
+      action: "added",
+      role: "owner",
+      recorded_at: expect.any(Date),
+    },
+    {
+      actor_id: owner,
+      target_id: member,
+      action: "added",
+      role: "member",
+      recorded_at: expect.any(Date),
+    },
+    {
+      actor_id: owner,
+      target_id: member,
+      action: "removed",
+      role: "member",
+      recorded_at: expect.any(Date),
+    },
+  ]);
+});
+
+it("rolls back membership and founder changes when audit storage rejects a write", async () => {
+  const org = await newOrg(owner);
+  expect(
+    await changeMember(
+      pool,
+      org,
+      owner,
+      member,
+      "added",
+      await rosterVersion(org),
+    ),
+  ).toBe(201);
+  const version = await rosterVersion(org);
+  const name = randomUUID();
+  // Inject a failure only in this suite's schema, after existing audit rows.
+  await pool.query(
+    "ALTER TABLE membership_audit ADD CONSTRAINT test_reject_audit CHECK (false) NOT VALID",
+  );
+  try {
+    await expect(
+      changeMember(pool, org, owner, member, "removed", version),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      changeMember(pool, org, owner, outsider, "added", version),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(createOrganization(pool, name, owner)).rejects.toMatchObject({
+      code: "23514",
+    });
+  } finally {
+    await pool.query(
+      "ALTER TABLE membership_audit DROP CONSTRAINT test_reject_audit",
+    );
+  }
+  expect(
+    (await pool.query("SELECT id FROM organizations WHERE name=$1", [name]))
+      .rowCount,
+  ).toBe(0);
+  const { body } = await client(owner)
+    .get(`/v1/organizations/${org}/members`)
+    .expect(200);
+  expect(body.items.map((m: { userId: string }) => m.userId).sort()).toEqual(
+    [owner, member].sort(),
+  );
+  expect(body.version).toBe(version);
+  expect(
+    (
+      await pool.query(
+        "SELECT id FROM membership_audit WHERE organization_id=$1",
+        [org],
+      )
+    ).rowCount,
+  ).toBe(2);
+});
+
+it("rejects delayed add and remove retries even after the roster looks the same again", async () => {
+  const org = await newOrg(owner);
+  const path = `/v1/organizations/${org}/members`;
+  const add = (version: string) =>
+    client(owner)
+      .post(path)
+      .set(header)
+      .set(versionHeader, version)
+      .send({ userId: member });
+  const remove = (version: string) =>
+    client(owner)
+      .delete(`${path}/${member}`)
+      .set(header)
+      .set(versionHeader, version);
+  await client(owner)
+    .post(path)
+    .set(header)
+    .send({ userId: member })
+    .expect(428);
+  await client(owner).delete(`${path}/${member}`).set(header).expect(428);
+  await add("not-a-version").expect(400);
+  const initial = await rosterVersion(org);
+  await add(initial).expect(201); // Treat this response as lost.
+  const granted = await rosterVersion(org);
+  await remove(granted).expect(204);
+  await add(initial).expect(412, { error: "roster_changed" });
+  await client(member).get(`/v1/organizations/${org}/dashboard`).expect(404);
+  await add(await rosterVersion(org)).expect(201); // A new, intentional grant.
+  await remove(granted).expect(412, { error: "roster_changed" });
+  await client(member).get(`/v1/organizations/${org}/dashboard`).expect(200);
+  expect(
+    (
+      await pool.query(
+        "SELECT id FROM membership_audit WHERE organization_id=$1",
+        [org],
+      )
+    ).rowCount,
+  ).toBe(4);
+});
+
+it("orders in-flight key issuance and owner removal before the post-removal inventory", async () => {
+  const org = await newOrg(owner);
+  await pool.query("INSERT INTO memberships VALUES ($1,$2,'owner')", [
+    org,
+    outsider,
+  ]);
+  const root = `/v1/organizations/${org}`;
+  const version = await rosterVersion(org);
+  const issue = () =>
+    client(outsider)
+      .post(root + "/keys")
+      .set(header)
+      .send({ name: "Shared", scope: "events:read" });
+  const remove = () =>
+    client(owner)
+      .delete(`${root}/members/${outsider}`)
+      .set(header)
+      .set(versionHeader, version);
+  const holder = await pool.connect();
+  const {
+    rows: [{ pid }],
+  } = await holder.query("SELECT pg_backend_pid() AS pid");
+  const waiting = () =>
+    expect
+      .poll(
+        async () =>
+          (
+            await admin.query(
+              "SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+              [pid],
+            )
+          ).rowCount,
+        { timeout: 3000 },
+      )
+      .toBe(1);
+  try {
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE api_keys IN SHARE MODE");
+    const issuing = issue().then((r) => r);
+    await waiting();
+    await remove().expect("Retry-After", "1").expect(429);
+    await holder.query("COMMIT");
+    const key = await issuing;
+    expect(key.status).toBe(201);
+
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE membership_audit IN SHARE MODE");
+    const removing = remove().then((r) => r);
+    await waiting();
+    await issue().expect("Retry-After", "1").expect(429);
+    await holder.query("COMMIT");
+    expect((await removing).status).toBe(204);
+    await issue().expect(404);
+    const list = await client(owner)
+      .get(root + "/keys")
+      .expect(200);
+    expect(list.body.map((k: { id: string }) => k.id)).toEqual([key.body.id]);
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
+});
+
+it("bounds roster pages and checks ownership even for an exhausted cursor", async () => {
+  const org = await newOrg(owner),
+    roster = `/v1/organizations/${org}/members`;
+  await pool.query(
+    `WITH users AS (
+      INSERT INTO "user"(id,name,email,"emailVerified")
+      SELECT 'roster-'||i,'Roster','roster-'||i||'@example.test',false FROM generate_series(1,52) i RETURNING id
+    ) INSERT INTO memberships SELECT $1,id,'member' FROM users`,
+    [org],
+  );
+  const { body: first } = await client(owner).get(roster).expect(200);
+  expect(first.items).toHaveLength(50);
+  expect(first.nextAfter).toBe(first.items.at(-1).userId);
+  const { body: second } = await client(owner)
+    .get(roster)
+    .query({ after: first.nextAfter })
+    .expect(200);
+  expect(second.items).toHaveLength(3);
+  expect(second.nextAfter).toBeNull();
+  expect(
+    new Set([...first.items, ...second.items].map((m) => m.userId)).size,
+  ).toBe(53);
+  const end = { after: second.items.at(-1).userId };
+  await client(owner)
+    .get(roster)
+    .query(end)
+    .expect(200, { items: [], nextAfter: null, version: first.version });
+  await client(outsider).get(roster).query(end).expect(404);
+  await client(owner)
+    .get(roster)
+    .query({ after: "x".repeat(129) })
+    .expect(400);
+});
+
+it("keeps a last owner when two owners concurrently remove their own memberships", async () => {
+  const org = await newOrg(owner),
+    roster = `/v1/organizations/${org}/members`;
+  // No supported role-promotion API: seed the two-owner starting condition.
+  await pool.query("INSERT INTO memberships VALUES ($1,$2,'owner')", [
+    org,
+    outsider,
+  ]);
+  let version = await rosterVersion(org);
+  const leave = (actor: string) =>
+    client(actor)
+      .delete(`${roster}/${actor}`)
+      .set(header)
+      .set(versionHeader, version);
+  const holder = await pool.connect();
+  try {
+    await holder.query("BEGIN");
+    await holder.query(
+      "SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE",
+      [org],
+    );
+    await leave(owner)
+      .expect("Retry-After", "1")
+      .expect(429, { error: "admission_busy" });
+    await leave(member).expect(404);
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
+  const actors = [owner, outsider];
+  const responses = await Promise.all(actors.map(leave));
+  for (const [i, r] of responses.entries()) {
+    if (r.status === 429) responses[i] = await leave(actors[i]);
+  }
+  expect(responses.map((r) => r.status).sort()).toEqual([204, 412]);
+  const remaining = actors[responses.findIndex((r) => r.status === 412)];
+  version = await rosterVersion(org, remaining);
+  await leave(remaining).expect(409, { error: "last_owner" });
+  const removed = actors.find((a) => a !== remaining)!;
+  await client(removed)
+    .delete(`${roster}/${remaining}`)
+    .set(versionHeader, version)
+    .set(header)
+    .expect(404);
+  const { body: page } = await client(remaining).get(roster).expect(200);
+  expect(page.items).toEqual([
+    { userId: remaining, name: "Integration test", role: "owner" },
+  ]);
+  expect(
+    (
+      await pool.query(
+        "SELECT actor_id,target_id,role FROM membership_audit WHERE organization_id=$1 AND action='removed'",
+        [org],
+      )
+    ).rows,
+  ).toEqual([{ actor_id: removed, target_id: removed, role: "owner" }]);
 });

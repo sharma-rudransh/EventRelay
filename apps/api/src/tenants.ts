@@ -10,6 +10,10 @@ import { mountReceiverVerification } from "./receiver-verification.ts";
 import { mountEndpointSigning } from "./endpoint-signing.ts";
 import { mountDeliveryHistory } from "./delivery-history.ts";
 import {
+  changeMember,
+  listMembers,
+} from "../../../packages/database/src/memberships.ts";
+import {
   dashboard,
   setEndpointEnabled,
 } from "../../../packages/database/src/dashboard.ts";
@@ -27,7 +31,6 @@ import {
 } from "../../../packages/database/src/ingestion.ts";
 import { findEvent } from "../../../packages/database/src/records.ts";
 import {
-  addMember,
   createOrganization,
   issueKey,
   type KeyScope,
@@ -224,23 +227,89 @@ export function tenantRoutes(
     }
     res.status(201).json(await createOrganization(db, name, res.locals.userId));
   });
+  router.get("/organizations/:org/members", async (req, res) => {
+    const after = req.query.after ?? "";
+    if (
+      Object.keys(req.query).some((k) => k !== "after") ||
+      typeof after !== "string" ||
+      after.length > 128 ||
+      after.includes("\0")
+    ) {
+      res.status(400).json({ error: "invalid_member_cursor" });
+      return;
+    }
+    const page = await listMembers(
+      db,
+      req.params.org,
+      res.locals.userId,
+      after,
+    );
+    if (!page) res.status(404).json({ error: "not_found" });
+    else res.json(page);
+  });
+  function rosterVersion(req: Request, res: Response) {
+    const version = req.get("X-EventRelay-Roster-Version");
+    if (!version || !uuid.test(version)) {
+      res.status(version === undefined ? 428 : 400).json({
+        error:
+          version === undefined
+            ? "roster_version_required"
+            : "invalid_roster_version",
+      });
+      return null;
+    }
+    return version;
+  }
   router.post("/organizations/:org/members", async (req, res) => {
     const member = label(req.body?.userId);
     if (!member) {
       res.status(400).json({ error: "invalid_user" });
       return;
     }
-    const added = await addMember(
+    const version = rosterVersion(req, res);
+    if (!version) return;
+    const status = await changeMember(
       db,
       req.params.org,
       res.locals.userId,
       member,
+      "added",
+      version,
     );
-    if (!added) {
-      res.status(404).json({ error: "member_unavailable" });
+    if (status !== 201) {
+      res.status(status).json({
+        error: status === 412 ? "roster_changed" : "member_unavailable",
+      });
       return;
     }
     res.status(201).json({ userId: member, role: "member" });
+  });
+  router.delete("/organizations/:org/members/:userId", async (req, res) => {
+    const target = req.params.userId;
+    if (!target || target.length > 128 || target.includes("\0")) {
+      res.status(400).json({ error: "invalid_user" });
+      return;
+    }
+    const version = rosterVersion(req, res);
+    if (!version) return;
+    const status = await changeMember(
+      db,
+      req.params.org,
+      res.locals.userId,
+      target,
+      "removed",
+      version,
+    );
+    if (status === 204) res.status(204).end();
+    else
+      res.status(status).json({
+        error:
+          status === 409
+            ? "last_owner"
+            : status === 412
+              ? "roster_changed"
+              : "member_unavailable",
+      });
   });
   router.post("/organizations/:org/endpoints", async (req, res) => {
     const type = label(req.body?.type);

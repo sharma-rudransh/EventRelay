@@ -201,20 +201,32 @@ The database accepts a completion only for the current attempt while its lease i
 
 Better Auth handles local email/password accounts and issues an HTTP-only session cookie. Use a cookie jar across requests. Base URL for local development is `http://127.0.0.1:3000`.
 
-| Method and path                        | Credentials and behavior                                                                                      |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| POST /api/auth/sign-up/email           | JSON fields `name`, `email`, `password`. Creates an account and signs in.                                     |
-| POST /api/auth/sign-in/email           | JSON fields `email`, `password`. Issues a fresh session.                                                      |
-| GET /api/auth/get-session              | Reads the current session and user.                                                                           |
-| POST /api/auth/sign-out                | Send the session cookie and an empty JSON object. Invalidates this session.                                   |
-| POST /v1/organizations                 | Signed-in user sends `name` and becomes the owner.                                                            |
-| GET /v1/organizations                  | Lists organizations and roles for the signed-in user.                                                         |
-| POST /v1/organizations/:org/members    | Owner sends an existing account's `userId` to add it as a member.                                             |
-| POST /v1/organizations/:org/keys       | Owner sends `name` and one `scope`. Store the returned token at issuance.                                     |
-| DELETE /v1/organizations/:org/keys/:id | Owner revokes the key. Subsequent requests with it receive 401.                                               |
-| GET /v1/events/:id                     | Requires `Authorization: Bearer <token>` and the `events:read` scope. A foreign or missing event returns 404. |
+| Method and path                               | Credentials and behavior                                                                                      |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| POST /api/auth/sign-up/email                  | JSON fields `name`, `email`, `password`. Creates an account and signs in.                                     |
+| POST /api/auth/sign-in/email                  | JSON fields `email`, `password`. Issues a fresh session.                                                      |
+| GET /api/auth/get-session                     | Reads the current session and user.                                                                           |
+| POST /api/auth/sign-out                       | Send the session cookie and an empty JSON object. Invalidates this session.                                   |
+| POST /v1/organizations                        | Signed-in user sends `name` and becomes the owner.                                                            |
+| GET /v1/organizations                         | Lists organizations and roles for the signed-in user.                                                         |
+| GET /v1/organizations/:org/members            | Owner lists user IDs, display names and roles. Returns up to 50 per page.                                     |
+| POST /v1/organizations/:org/members           | Owner sends an existing account's `userId` to add it as a member.                                             |
+| DELETE /v1/organizations/:org/members/:userId | Owner removes this user's access to this organization. The last owner cannot be removed.                      |
+| POST /v1/organizations/:org/keys              | Owner sends `name` and one `scope`. Store the returned token at issuance.                                     |
+| DELETE /v1/organizations/:org/keys/:id        | Owner revokes the key. Subsequent requests with it receive 401.                                               |
+| GET /v1/events/:id                            | Requires `Authorization: Bearer <token>` and the `events:read` scope. A foreign or missing event returns 404. |
 
 Send `Content-Type: application/json` for JSON bodies and `X-EventRelay-Request: 1` for organization mutations. Organization membership is granted by account ID. Local sign-up does not verify email ownership.
+
+**Offboard a teammate:** Read the roster with an owner session. If `nextAfter` is not null, pass it as `after` on the next page. Confirm the account by `userId`, then send `DELETE` to that member's path with `X-EventRelay-Roster-Version` set to the `version` from the page you reviewed. Adding a member requires the same header. Each successful membership change gives the whole roster a new version. If pages have different versions, restart the listing before deciding.
+
+A `204` means removal committed: an already signed-in user loses access to that organization on their next session request. Their account and other memberships still work. Keys issued before removal remain shared organization credentials. After removal succeeds, list the keys and revoke any the departing user should no longer hold. Key issuance and removal use the same organization lock, so that inventory includes any still-active key the departing owner successfully issued, even if their response was delayed. A revoked key returns `401` on its next request.
+
+If a response is lost, retry with the **original version**. On `429 admission_busy`, wait for `Retry-After` first. A `412 roster_changed` means the version is stale; nothing was applied by that request. Read the roster again and make a new decision rather than automatically resubmitting with a fresh version. A missing version returns `428`, removing the last owner with a current version returns `409 last_owner`, and a non-owner or unavailable membership with a valid, current version receives `404`.
+
+**Upgrade before enabling removal:** Stop incoming API traffic, let in-flight requests finish, and stop **every old API instance** (including instances running migration 017 code). Apply migrations through 018, start only the matching API, update membership clients to send the reviewed roster version, then reopen traffic. Do not mix old and new writers: old instances can bypass the roster version or authorize a grant or key while a newer instance is removing its owner.
+
+**Membership audit:** Updated API instances record each successful membership addition or removal in PostgreSQL `membership_audit`, including the founding owner of a new organization. The record contains the organization, actor and target account IDs, action, affected role and timestamp, and commits with the change. Migration 017 does not invent history for existing memberships; migration 018 supplies their organization's starting roster version. Direct SQL edits are outside this API contract.
 
 Better Auth counts email signup and sign-in separately for each network peer. After 5 signup requests, the cooldown is 5 minutes. After 5 sign-in requests, it is 60 seconds. Successful and failed requests both count. Each cooldown starts at the last admitted request; blocked requests return `429` with `X-Retry-After` in seconds and do not extend the wait. Sign-out and the three session revocation routes are exempt from this per-peer limiter. A signed-in user can revoke a specific session, all other sessions, or all sessions for their own account. Client-supplied forwarding headers do not identify a peer. Clients behind the same NAT or proxy can share a limit (IPv6 addresses are grouped by /64). Limits are held in memory in the single API process and reset on restart. A shared limiter and a trusted proxy configuration would be needed before relying on per-client limits across public API replicas.
 
