@@ -38,7 +38,7 @@ async function register(agent: typeof owner) {
 beforeAll(async () => {
   await admin.query("CREATE SCHEMA " + schema);
   await migrate(db);
-  await register(owner);
+  const ownerId = await register(owner);
   const user = await register(member);
   outsideUser = await register(outside);
   const create = (agent: typeof owner) =>
@@ -52,6 +52,7 @@ beforeAll(async () => {
   root = `/v1/organizations/${org}`;
   await owner
     .post(root + "/members")
+    .set("X-EventRelay-Expected-User", ownerId)
     .set(
       "X-EventRelay-Roster-Version",
       (await owner.get(root + "/members").expect(200)).body.version,

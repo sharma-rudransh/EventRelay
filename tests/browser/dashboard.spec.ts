@@ -66,6 +66,19 @@ async function checkStaleTab(
   await page.route(`**${root}/dashboard*`, (r) =>
     r.fulfill({ json: lastSnapshot }),
   );
+  const team = await page.context().newPage();
+  await team.route(`**${root}/dashboard*`, (r) =>
+    r.fulfill({ json: lastSnapshot }),
+  );
+  await team.goto("/");
+  await team.getByRole("button", { name: "Team", exact: true }).click();
+  await team
+    .getByRole("listitem")
+    .filter({ hasText: second })
+    .getByRole("button")
+    .click();
+  const confirm = team.getByRole("button", { name: "Confirm removal" });
+  await expect(confirm).toBeVisible();
   const otherTab = await page.context().newPage();
   await otherTab.goto("/");
   await otherTab.getByRole("button", { name: "Sign out" }).click();
@@ -77,6 +90,30 @@ async function checkStaleTab(
   await expect(
     otherTab.getByRole("button", { name: "Events", exact: true }),
   ).toBeVisible();
+  const rejected = team.waitForResponse(
+    (r) =>
+      r.request().method() === "DELETE" &&
+      r.url().endsWith(`/members/${second}`),
+  );
+  const refreshed = team.waitForResponse(
+    (r) => r.url().endsWith("/v1/organizations") && r.status() === 200,
+  );
+  await confirm.click();
+  const refusalResponse = await rejected;
+  expect(
+    refusalResponse.request().headers()["x-eventrelay-expected-user"],
+  ).toBe(first);
+  expect(refusalResponse.status()).toBe(412);
+  expect(await refusalResponse.json()).toEqual({
+    error: "session_account_mismatch",
+  });
+  expect(await (await refreshed).headerValue("x-eventrelay-user-id")).toBe(
+    second,
+  );
+  await expect(confirm).toHaveCount(0);
+  await team.getByRole("button", { name: "Team", exact: true }).click();
+  await expect(team.getByLabel("Your account ID")).toHaveValue(second);
+  await team.close();
   const refresh = page.waitForResponse(
     (r) => r.url().endsWith("/v1/organizations") && r.status() === 200,
   );

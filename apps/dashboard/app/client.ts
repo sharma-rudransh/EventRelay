@@ -58,8 +58,9 @@ export class ApiError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
   }
 }
-type MutationOptions =
-  { key: string; expectedUser: string } | { rosterVersion: string };
+type MutationOptions = { expectedUser: string } & (
+  { key: string } | { rosterVersion: string }
+);
 async function request(
   path: string,
   method = "GET",
@@ -77,10 +78,12 @@ async function request(
         : {
             "Content-Type": "application/json",
             "X-EventRelay-Request": "1",
+            ...(options && {
+              "X-EventRelay-Expected-User": options.expectedUser,
+            }),
             ...(options &&
               "key" in options && {
                 "Idempotency-Key": options.key,
-                "X-EventRelay-Expected-User": options.expectedUser,
               }),
             ...(options &&
               "rosterVersion" in options && {

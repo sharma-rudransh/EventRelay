@@ -828,8 +828,9 @@ export function Workspace({
           )}
           {view === "Team" && (
             <>
-              {owner && (
+              {owner && accountId && (
                 <TeamRoster
+                  accountId={accountId}
                   root={root}
                   offline={offline}
                   resetSession={resetSession}

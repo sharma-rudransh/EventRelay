@@ -198,17 +198,22 @@ export function tenantRoutes(
     }
     next();
   });
+  const requireExpectedUser: RequestHandler<Record<string, string>> = (
+    req,
+    res,
+    next,
+  ) => {
+    // A different tab may have replaced the session since the draft was opened.
+    // Identity comes from the session; the header is only a precondition.
+    if (req.get("X-EventRelay-Expected-User") !== res.locals.userId) {
+      res.status(412).json({ error: "session_account_mismatch" });
+      return;
+    }
+    next();
+  };
   router.post(
     "/organizations/:org/events",
-    (req, res, next) => {
-      // A different tab may have replaced the session since the draft was opened.
-      // Identity comes from the session; the header is only a precondition.
-      if (req.get("X-EventRelay-Expected-User") !== res.locals.userId) {
-        res.status(412).json({ error: "session_account_mismatch" });
-        return;
-      }
-      next();
-    },
+    requireExpectedUser,
     eventJson,
     (req, res) => publish(req, res, req.params.org, res.locals.userId),
   );
@@ -260,57 +265,65 @@ export function tenantRoutes(
     }
     return version;
   }
-  router.post("/organizations/:org/members", async (req, res) => {
-    const member = label(req.body?.userId);
-    if (!member) {
-      res.status(400).json({ error: "invalid_user" });
-      return;
-    }
-    const version = rosterVersion(req, res);
-    if (!version) return;
-    const status = await changeMember(
-      db,
-      req.params.org,
-      res.locals.userId,
-      member,
-      "added",
-      version,
-    );
-    if (status !== 201) {
-      res.status(status).json({
-        error: status === 412 ? "roster_changed" : "member_unavailable",
-      });
-      return;
-    }
-    res.status(201).json({ userId: member, role: "member" });
-  });
-  router.delete("/organizations/:org/members/:userId", async (req, res) => {
-    const target = req.params.userId;
-    if (!target || target.length > 128 || target.includes("\0")) {
-      res.status(400).json({ error: "invalid_user" });
-      return;
-    }
-    const version = rosterVersion(req, res);
-    if (!version) return;
-    const status = await changeMember(
-      db,
-      req.params.org,
-      res.locals.userId,
-      target,
-      "removed",
-      version,
-    );
-    if (status === 204) res.status(204).end();
-    else
-      res.status(status).json({
-        error:
-          status === 409
-            ? "last_owner"
-            : status === 412
-              ? "roster_changed"
-              : "member_unavailable",
-      });
-  });
+  router.post(
+    "/organizations/:org/members",
+    requireExpectedUser,
+    async (req, res) => {
+      const member = label(req.body?.userId);
+      if (!member) {
+        res.status(400).json({ error: "invalid_user" });
+        return;
+      }
+      const version = rosterVersion(req, res);
+      if (!version) return;
+      const status = await changeMember(
+        db,
+        req.params.org,
+        res.locals.userId,
+        member,
+        "added",
+        version,
+      );
+      if (status !== 201) {
+        res.status(status).json({
+          error: status === 412 ? "roster_changed" : "member_unavailable",
+        });
+        return;
+      }
+      res.status(201).json({ userId: member, role: "member" });
+    },
+  );
+  router.delete(
+    "/organizations/:org/members/:userId",
+    requireExpectedUser,
+    async (req, res) => {
+      const target = req.params.userId;
+      if (!target || target.length > 128 || target.includes("\0")) {
+        res.status(400).json({ error: "invalid_user" });
+        return;
+      }
+      const version = rosterVersion(req, res);
+      if (!version) return;
+      const status = await changeMember(
+        db,
+        req.params.org,
+        res.locals.userId,
+        target,
+        "removed",
+        version,
+      );
+      if (status === 204) res.status(204).end();
+      else
+        res.status(status).json({
+          error:
+            status === 409
+              ? "last_owner"
+              : status === 412
+                ? "roster_changed"
+                : "member_unavailable",
+        });
+    },
+  );
   router.post("/organizations/:org/endpoints", async (req, res) => {
     const type = label(req.body?.type);
     if (!type || Object.keys(req.body).some((key) => key !== "type")) {

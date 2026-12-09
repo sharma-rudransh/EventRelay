@@ -7,10 +7,12 @@ type Cursor = { after?: string; version?: string };
 
 export function TeamRoster({
   root,
+  accountId,
   offline,
   resetSession,
 }: {
   root: string;
+  accountId: string;
   offline: boolean;
   resetSession: () => Promise<void>;
 }) {
@@ -76,7 +78,7 @@ export function TeamRoster({
         add ? "POST" : "DELETE",
         add ? { userId: id } : undefined,
         undefined,
-        { rosterVersion: page.version },
+        { rosterVersion: page.version, expectedUser: accountId },
       );
       setTarget("");
       setNotice(
@@ -86,7 +88,14 @@ export function TeamRoster({
       );
       browse({});
     } catch (e) {
-      if (e instanceof ApiError && e.status === 412) {
+      if (e instanceof ApiError && e.code === "session_account_mismatch") {
+        setPage(null);
+        setTarget("");
+        setConfirm("");
+        setNotice("The signed-in account changed. Review the team again.");
+        await resetSession();
+        browse({});
+      } else if (e instanceof ApiError && e.status === 412) {
         setTarget("");
         setNotice(
           "The roster changed. Review it before making a new decision.",
