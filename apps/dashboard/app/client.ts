@@ -58,12 +58,14 @@ export class ApiError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
   }
 }
+type MutationOptions =
+  { key: string; expectedUser: string } | { rosterVersion: string };
 async function request(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-  publish?: { key: string; expectedUser: string },
+  options?: MutationOptions,
 ): Promise<Response> {
   const response = await fetch(path, {
     method,
@@ -75,10 +77,15 @@ async function request(
         : {
             "Content-Type": "application/json",
             "X-EventRelay-Request": "1",
-            ...(publish && {
-              "Idempotency-Key": publish.key,
-              "X-EventRelay-Expected-User": publish.expectedUser,
-            }),
+            ...(options &&
+              "key" in options && {
+                "Idempotency-Key": options.key,
+                "X-EventRelay-Expected-User": options.expectedUser,
+              }),
+            ...(options &&
+              "rosterVersion" in options && {
+                "X-EventRelay-Roster-Version": options.rosterVersion,
+              }),
           },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -99,9 +106,9 @@ export async function api<T>(
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-  publish?: { key: string; expectedUser: string },
+  options?: MutationOptions,
 ): Promise<T> {
-  const response = await request(path, method, body, signal, publish);
+  const response = await request(path, method, body, signal, options);
   return response.status === 204 ? (undefined as T) : response.json();
 }
 export async function memberships() {

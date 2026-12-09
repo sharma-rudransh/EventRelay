@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { labResult } from "./lab-result";
 import { ApiKeys } from "./api-keys";
+import { AccountId } from "./account-id";
+import { TeamRoster } from "./team-roster";
 import { DeliveryInbox } from "./delivery-inbox";
 import { RetirementReceipt, type Receipt } from "./retirement-receipt";
 import { SendEvent, type SubmissionRecovery } from "./send-event";
@@ -24,6 +26,7 @@ import {
   Pause,
   Play,
   Radio,
+  Users,
   Waypoints,
   Webhook,
 } from "lucide-react";
@@ -54,6 +57,7 @@ const sections = [
   ["Endpoints", Webhook],
   ["Failure Lab", FlaskConical],
   ["API keys", KeyRound],
+  ["Team", Users],
 ] as const;
 type Section = (typeof sections)[number][0];
 function Badge({ state }: { state: string }) {
@@ -83,6 +87,7 @@ function summary(e: EventRow) {
           : "no_deliveries";
 }
 export function Workspace({
+  accountId,
   recovery,
   compact,
   toggleCompact,
@@ -92,6 +97,7 @@ export function Workspace({
   signout,
   resetSession,
 }: {
+  accountId: string | null;
   recovery?: SubmissionRecovery;
   compact: boolean;
   toggleCompact: () => void;
@@ -819,6 +825,26 @@ export function Workspace({
           )}
           {view === "API keys" && owner && (
             <ApiKeys root={root} offline={offline} />
+          )}
+          {view === "Team" && (
+            <>
+              {owner && (
+                <TeamRoster
+                  root={root}
+                  offline={offline}
+                  resetSession={resetSession}
+                />
+              )}
+              {accountId && (
+                <section className="panel team-identity">
+                  <h2>Your account</h2>
+                  <p className="muted">
+                    Share this ID with an owner to join another workspace.
+                  </p>
+                  <AccountId id={accountId} />
+                </section>
+              )}
+            </>
           )}
           {view === "Endpoints" && (
             <section className="panel">
