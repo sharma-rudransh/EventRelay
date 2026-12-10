@@ -196,6 +196,7 @@ try {
       "017_membership_audit.sql",
       "018_membership_version.sql",
       "019_key_requests.sql",
+      "020_event_retention.sql",
     ]);
     const fanout = async (db, id) =>
       (
@@ -204,6 +205,14 @@ try {
           [id],
         )
       ).rows.map((row) => row.endpoint_id);
+    assert.equal(
+      (
+        await source.query(
+          "SELECT count(*)::int AS due FROM events WHERE retention_check_at < now() + interval '719 hours'",
+        )
+      ).rows[0].due,
+      0,
+    );
     const expected = await fanout(source, queued.id);
     assert.deepEqual(expected, [active, third.id].sort());
     assert.deepEqual(
@@ -218,8 +227,13 @@ try {
       .filter((row) => before.deliveries.some((d) => d.row.id === row.id));
     assert.equal(migrated.length, before.deliveries.length);
     for (const { row } of before.deliveries) {
-      const { destination_revision, stop_after_attempt, ...legacy } =
-        migrated.find((d) => d.id === row.id);
+      const {
+        destination_revision,
+        stop_after_attempt,
+        state_changed_at,
+        ...legacy
+      } = migrated.find((d) => d.id === row.id);
+      assert.ok(Date.parse(state_changed_at));
       assert.equal(destination_revision, 1);
       assert.equal(stop_after_attempt, false);
       assert.deepEqual(legacy, row);

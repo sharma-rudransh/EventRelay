@@ -27,6 +27,7 @@ services:
 
   migrate:
     <<: *app
+    profiles: [app, retention]
     build: .
     command: ["node", "packages/database/src/migrate-cli.ts"]
     environment: *db-env
@@ -109,6 +110,15 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       receiver: { condition: service_started }
+  retention:
+    <<: *app
+    profiles: [retention]
+    init: true
+    restart: unless-stopped
+    command: ["node", "packages/database/src/retention-cli.ts", "--schedule"]
+    environment: *db-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
   provision-monitor:
     <<: *app
     command: ["node", "packages/database/src/provision-monitor-cli.ts"]

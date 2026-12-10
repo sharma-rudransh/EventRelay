@@ -1,0 +1,37 @@
+# Event retention
+
+Retention is off in the normal Compose app profile. When enabled, it permanently deletes an event, its payload and publish idempotency key, and **all** of its deliveries, attempts and replay records together. The event disappears from the dashboard and event reads return `404`. Before actual deletion, retrying the same publish with its original organization, key and body returns the original ID. After deletion the same request can be accepted as a new event with new delivery IDs. A receiver that deduplicates by delivery ID will see those as new deliveries.
+
+## When can an event expire?
+
+- With no matching subscriptions, an event is eligible 30 days (720 hours) after creation.
+- With deliveries, every sibling must be `delivered`, `dead_letter` or `canceled`. Keep the whole event for at least 30 days after the last terminal transition. A pending, processing or retrying sibling protects all its history, regardless of age.
+- An accepted replay makes the delivery active again. Its next terminal transition starts a fresh window. If deletion commits first, a later replay returns `404`.
+- Migration 020 deletes nothing. It gives pre-upgrade history at least 30 days from migration before its first check, even for events that already look old. Allow a maintenance window for the new index.
+
+The scheduler examines up to 50 due **events** per transaction using the `events_due_for_retention` index. It waits ten seconds between batches. An event with several deliveries or many replays can have more than 50 child rows. A busy event can be checked later; expiration is a minimum age, not a deletion deadline.
+
+## Preview, enable and stop
+
+Use the intended Compose project and database. First update the app image and apply migrations as in [Run locally](../README.md#run-locally). Before enabling deletion, take a PostgreSQL backup and verify it restores in a separate database with sending and retention stopped. Stopping the scheduler cannot undo a committed batch.
+
+1. Preview the next batch. This runs a read-only transaction, reports counts and exits; it does not start the scheduler:
+
+   ```sh
+   docker compose --profile retention run --rm --no-deps retention node packages/database/src/retention-cli.ts --preview
+   ```
+
+   `examined` is the number of due events inspected, `eligible` is how many qualify in that snapshot, and `deleted` is zero. This is one batch, not a total for the database. Repeating the preview does not advance it. Actual cleanup rechecks under locks.
+
+2. Once the retention period and backup are acceptable, explicitly start the service:
+
+   ```sh
+   docker compose --profile retention up -d retention
+   docker compose --profile retention logs retention
+   ```
+
+   The first batch runs at startup. Nonempty batches report counts without payloads or credentials. A failed transaction rolls back, and Compose restarts the service on process exit.
+
+3. To pause cleanup, run `docker compose --profile retention stop retention`. An in-flight batch can finish. Stop this optional service explicitly before an upgrade or restore; stopping the app profile alone is not sufficient. Keep retention stopped when inspecting a restored backup: existing timestamps are restored too.
+
+Retention does not delete organizations, endpoints, retirement receipts, memberships, API keys, signing keys or receiver-side receipts. A retirement receipt can still reference a delivery whose history expired. The controlled receiver keeps its deduplication receipts in its own SQLite volume; external receivers set their own retention policy. A PostgreSQL backup alone is not a backup of those receipts or the operator's signing-key recovery material.
