@@ -16,7 +16,7 @@ For first-time setup, copy `.env.example` to `.env` and set a private `PGPASSWOR
 
 If the API logs `weak_auth_secret` during initialization, Better Auth considers the active authentication secret too predictable. The warning does not print the secret or stop startup.
 
-**Account setup:** Email signup is closed by default, including on upgrade. To create accounts on the loopback demo, set `EVENTRELAY_ALLOW_SIGNUP=true` before starting the API. After creating the accounts, set it back to `false` and run `docker compose --profile app up -d --no-deps api` (or restart the native API). Only the exact value `true` opens signup. Existing accounts can sign in while registration is closed. Direct smoke and browser checks that create accounts need signup open on their disposable stack; `check:release` sets this itself.
+**Account setup:** Signup is closed by default, including on upgrade. Follow [First owner and account recovery](docs/account-recovery.md) to open registration temporarily, create the first workspace and verify sign-in after closing registration. Direct smoke and browser checks that create accounts need signup open on their disposable stack; `check:release` sets this itself.
 
 Set `QUEUE_MONITOR_PASSWORD` before starting the Compose monitor. After schema migration, the separate `provision-monitor` service creates a login for the queue-age view. It records the cluster, database and login identities together so a restored database cannot claim an unrelated login with the same name or object ID. On rotation it checks the recorded identity and permissions before changing the password. Use a dedicated PostgreSQL cluster for this stack. API and worker startup depend only on their existing schema and receiver requirements.
 
