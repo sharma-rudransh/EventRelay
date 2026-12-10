@@ -539,10 +539,16 @@ export function tenantRoutes(
       })),
     );
   });
-  router.post("/organizations/:org/keys", async (req, res) => {
+  const issue: RequestHandler<Record<string, string>> = async (req, res) => {
     const name = label(req.body?.name);
     const scope = req.body?.scope;
-    if (!name || (scope !== "events:read" && scope !== "events:publish")) {
+    const requestId = req.params.requestId;
+    if (
+      !name ||
+      name.includes("\0") ||
+      (scope !== "events:read" && scope !== "events:publish") ||
+      (requestId !== undefined && !uuid.test(requestId))
+    ) {
       res.status(400).json({ error: "invalid_key_request" });
       return;
     }
@@ -552,13 +558,20 @@ export function tenantRoutes(
       res.locals.userId,
       name,
       scope,
+      requestId,
     );
     if (!key) {
       res.status(404).json({ error: "not_found" });
       return;
     }
-    res.status(201).json(key);
-  });
+    res.status(key.status).json(key.body);
+  };
+  router.post("/organizations/:org/keys", issue);
+  router.put(
+    "/organizations/:org/key-requests/:requestId",
+    requireExpectedUser,
+    issue,
+  );
   router.delete("/organizations/:org/keys/:id", async (req, res) => {
     const revoked =
       uuid.test(req.params.id) &&

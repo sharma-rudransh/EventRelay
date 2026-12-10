@@ -55,6 +55,8 @@ For a [local demo and reproducible release benchmark](docs/release.md), use the 
 
 ### Delivery console and Failure Lab
 
+If **API keys** loses a creation response, select **Retry key request** in the same browser tab, account and organization. The tab keeps the request across reloads, but never stores the token. If the key was created, the result identifies its exact ID even when several keys share a name. If you didn’t save its token, revoke the identified key before creating a replacement. **Refresh list** and **Revoke** work while the delivery overview is unavailable, provided the keys API is reachable.
+
 As an organization owner, open **Events → Send event**, enter an event type and a JSON object, and select **Publish event**. No API key is needed. To see a delivery, first add an enabled subscription for that type under **Endpoints**. **Inspect event** opens the saved event and its delivery attempts.
 
 If the response is lost, use **Retry submission**: it resends the same content with the original idempotency key. If your session expires, sign back into the same account in the same tab and reopen **Events → Send event** in that organization. An access refusal does not mean the original event was rejected. A confirmed payload validation error lets you edit and publish the corrected draft.
@@ -201,20 +203,21 @@ The database accepts a completion only for the current attempt while its lease i
 
 Better Auth handles local email/password accounts and issues an HTTP-only session cookie. Use a cookie jar across requests. Base URL for local development is `http://127.0.0.1:3000`.
 
-| Method and path                               | Credentials and behavior                                                                                      |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| POST /api/auth/sign-up/email                  | JSON fields `name`, `email`, `password`. Creates an account and signs in.                                     |
-| POST /api/auth/sign-in/email                  | JSON fields `email`, `password`. Issues a fresh session.                                                      |
-| GET /api/auth/get-session                     | Reads the current session and user.                                                                           |
-| POST /api/auth/sign-out                       | Send the session cookie and an empty JSON object. Invalidates this session.                                   |
-| POST /v1/organizations                        | Signed-in user sends `name` and becomes the owner.                                                            |
-| GET /v1/organizations                         | Lists organizations and roles for the signed-in user.                                                         |
-| GET /v1/organizations/:org/members            | Owner lists user IDs, display names and roles. Returns up to 50 per page.                                     |
-| POST /v1/organizations/:org/members           | Owner sends an existing account's `userId` to add it as a member.                                             |
-| DELETE /v1/organizations/:org/members/:userId | Owner removes this user's access to this organization. The last owner cannot be removed.                      |
-| POST /v1/organizations/:org/keys              | Owner sends `name` and one `scope`. Store the returned token at issuance.                                     |
-| DELETE /v1/organizations/:org/keys/:id        | Owner revokes the key. Subsequent requests with it receive 401.                                               |
-| GET /v1/events/:id                            | Requires `Authorization: Bearer <token>` and the `events:read` scope. A foreign or missing event returns 404. |
+| Method and path                                    | Credentials and behavior                                                                                                                                                              |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST /api/auth/sign-up/email                       | JSON fields `name`, `email`, `password`. Creates an account and signs in.                                                                                                             |
+| POST /api/auth/sign-in/email                       | JSON fields `email`, `password`. Issues a fresh session.                                                                                                                              |
+| GET /api/auth/get-session                          | Reads the current session and user.                                                                                                                                                   |
+| POST /api/auth/sign-out                            | Send the session cookie and an empty JSON object. Invalidates this session.                                                                                                           |
+| POST /v1/organizations                             | Signed-in user sends `name` and becomes the owner.                                                                                                                                    |
+| GET /v1/organizations                              | Lists organizations and roles for the signed-in user.                                                                                                                                 |
+| GET /v1/organizations/:org/members                 | Owner lists user IDs, display names and roles. Returns up to 50 per page.                                                                                                             |
+| POST /v1/organizations/:org/members                | Owner sends an existing account's `userId` to add it as a member.                                                                                                                     |
+| DELETE /v1/organizations/:org/members/:userId      | Owner removes this user's access to this organization. The last owner cannot be removed.                                                                                              |
+| POST /v1/organizations/:org/keys                   | Owner sends `name` and one `scope`. Store the returned token at issuance.                                                                                                             |
+| PUT /v1/organizations/:org/key-requests/:requestId | Owner retries with the same request UUID, name, scope and expected-user header. First issuance returns `201` with a token; a retry returns `200` with the original ID and scope only. |
+| DELETE /v1/organizations/:org/keys/:id             | Owner revokes the key. Subsequent requests with it receive 401.                                                                                                                       |
+| GET /v1/events/:id                                 | Requires `Authorization: Bearer <token>` and the `events:read` scope. A foreign or missing event returns 404.                                                                         |
 
 Send `Content-Type: application/json` for JSON bodies and `X-EventRelay-Request: 1` for organization mutations. Organization membership is granted by account ID. Local sign-up does not verify email ownership.
 

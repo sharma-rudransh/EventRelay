@@ -18,15 +18,19 @@ test("owner can save a token once; revisiting or refreshing only shows metadata"
   };
   let created = false;
   await page.route("**/v1/organizations", (route) =>
-    route.fulfill({ json: [{ id: org, name: "Orders", role: "owner" }] }),
+    route.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [{ id: org, name: "Orders", role: "owner" }],
+    }),
   );
   await page.route(`**/${org}/dashboard`, (route) =>
     route.fulfill({ json: { events: [], endpoints: [], detail: null } }),
   );
   await page.route(`**/${org}/keys`, (route) => {
-    if (route.request().method() === "GET")
-      return route.fulfill({ json: created ? [row] : [] });
-    expect(route.request().method()).toBe("POST");
+    return route.fulfill({ json: created ? [row] : [] });
+  });
+  await page.route(`**/${org}/key-requests/*`, (route) => {
+    expect(route.request().method()).toBe("PUT");
     expect(route.request().postDataJSON()).toEqual({
       name: row.name,
       scope: row.scope,

@@ -554,7 +554,9 @@ export function Workspace({
           </header>
           {offline && (
             <p className="notice">
-              Connection lost. Showing the last update while we reconnect.
+              {view === "API keys"
+                ? "Delivery overview unavailable. Keys are loaded separately."
+                : "Connection lost. Showing the last update while we reconnect."}
             </p>
           )}
           {error && (
@@ -824,7 +826,7 @@ export function Workspace({
             </>
           )}
           {view === "API keys" && owner && (
-            <ApiKeys root={root} offline={offline} />
+            <ApiKeys root={root} accountId={accountId} />
           )}
           {view === "Team" && (
             <>

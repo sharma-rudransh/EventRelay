@@ -65,20 +65,36 @@ export async function issueKey(
   owner: string,
   name: string,
   scope: KeyScope,
+  requestId?: string,
 ) {
   return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return null;
+    if (requestId) {
+      const {
+        rows: [existing],
+      } = await tx.query<Pick<KeyMetadata, "id" | "name" | "scope">>(
+        `SELECT k.id, k.name, k.scope FROM api_keys k
+         JOIN memberships m USING (organization_id)
+         WHERE k.organization_id=$1 AND m.user_id=$2 AND m.role='owner' AND k.request_id=$3`,
+        [org, owner, requestId],
+      );
+      if (existing) {
+        if (existing.name !== name || existing.scope !== scope)
+          return { status: 409, body: { error: "idempotency_conflict" } };
+        return { status: 200, body: { id: existing.id, scope } };
+      }
+    }
     // Recheck ownership in the INSERT's fresh snapshot while holding the same
     // lock as offboarding. A successful removal cannot miss an uncommitted key.
     const token = "er_" + randomBytes(32).toString("base64url");
     const result = await tx.query<{ id: string }>(
-      `INSERT INTO api_keys (organization_id, name, scope, token_hash)
-     SELECT organization_id, $3, $4, $5 FROM memberships
+      `INSERT INTO api_keys (organization_id, name, scope, token_hash, request_id)
+     SELECT organization_id, $3, $4, $5, $6 FROM memberships
      WHERE organization_id = $1 AND user_id = $2 AND role = 'owner' RETURNING id`,
-      [org, owner, name, scope, digest(token)],
+      [org, owner, name, scope, digest(token), requestId],
     );
     const row = result.rows.at(0);
-    return row ? { id: row.id, token, scope } : null;
+    return row ? { status: 201, body: { id: row.id, token, scope } } : null;
   });
 }
 
