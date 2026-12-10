@@ -537,6 +537,7 @@ paths:
           $ref: "#/components/responses/InternalError"
     post:
       summary: Issue a scoped API key as the owner
+      description: Each POST creates a new key. Use PUT on key-requests for retryable creation.
       security:
         - Session: []
       responses:
@@ -598,6 +599,57 @@ paths:
                     - events:publish
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/key-requests/{requestId}:
+    put:
+      summary: Issue a key once or identify the key issued by an earlier attempt
+      description: Generate a new request UUID for each intentional creation. Retry in the same organization with the same UUID, name and scope. Once creation commits, subsequent requests never return the token or reactivate a revoked key.
+      security:
+        - Session: []
+      parameters:
+        - $ref: "#/components/parameters/org"
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/MutationHeader"
+        - $ref: "#/components/parameters/ExpectedUser"
+      requestBody:
+        $ref: "#/paths/~1v1~1organizations~1{org}~1keys/post/requestBody"
+      responses:
+        "201":
+          $ref: "#/paths/~1v1~1organizations~1{org}~1keys/post/responses/201"
+        "200":
+          description: Previously issued key. Use its ID to find its current status or revoke it.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, scope]
+                additionalProperties: false
+                properties:
+                  id: { type: string, format: uuid }
+                  scope:
+                    { type: string, enum: ["events:read", "events:publish"] }
+        "400":
+          $ref: "#/components/responses/Status400"
+        "401":
+          $ref: "#/components/responses/Status401"
+        "403":
+          $ref: "#/components/responses/Status403"
+        "404":
+          $ref: "#/components/responses/Status404"
+        "409":
+          description: This UUID was already used for a different name or scope.
+        "412":
+          description: The session does not match the expected account.
+        "413":
+          $ref: "#/components/responses/Status413"
+        "415":
+          $ref: "#/components/responses/Status415"
+        "429":
+          $ref: "#/components/responses/Status429"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /v1/organizations/{org}/keys/{id}:
     parameters:
       - $ref: "#/components/parameters/org"

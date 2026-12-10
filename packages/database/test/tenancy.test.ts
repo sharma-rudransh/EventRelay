@@ -259,6 +259,57 @@ it("lists owner key metadata before issuance, after issuance and after revocatio
   ]);
 });
 
+it("settles concurrent key requests once and never reissues a revoked token", async () => {
+  const org = await newOrg(owner);
+  const other = await newOrg(outsider);
+  const requestId = randomUUID();
+  const path = `/v1/organizations/${org}/key-requests/${requestId}`;
+  const key = { name: "Reader", scope: "events:read" };
+  const issue = () =>
+    client(owner).put(path).set(header).set(actorHeader, owner);
+  await client(owner).put(path).set(header).send(key).expect(412);
+  await issue()
+    .send({ ...key, name: " " })
+    .expect(400);
+  const responses = await Promise.all([issue().send(key), issue().send(key)]);
+  expect(responses.map((r) => r.status).sort()).toEqual([200, 201]);
+  const { id } = responses.find((r) => r.status === 201)!.body;
+  const receipt = { id, scope: key.scope };
+  expect(responses.find((r) => r.status === 200)!.body).toEqual(receipt);
+  await issue()
+    .send({ ...key, name: "Changed" })
+    .expect(409);
+  await issue()
+    .send({ ...key, scope: "events:publish" })
+    .expect(409);
+  await client(owner)
+    .delete(`/v1/organizations/${org}/keys/${id}`)
+    .set(header)
+    .expect(204);
+  await issue().send(key).expect(200, receipt);
+  await client(owner)
+    .post(`/v1/organizations/${org}/members`)
+    .set(header)
+    .set(reviewed(await rosterVersion(org)))
+    .send({ userId: member })
+    .expect(201);
+  for (const actor of [member, outsider]) {
+    await client(actor)
+      .put(path)
+      .set(header)
+      .set(actorHeader, actor)
+      .send(key)
+      .expect(404);
+  }
+  const independent = await client(outsider)
+    .put(`/v1/organizations/${other}/key-requests/${requestId}`)
+    .set(header)
+    .set(actorHeader, outsider)
+    .send(key)
+    .expect(201);
+  expect(independent.body.id).not.toBe(id);
+});
+
 it("keeps key administration private to the target organization's owner", async () => {
   const org = await newOrg(owner);
   const other = await newOrg(outsider);

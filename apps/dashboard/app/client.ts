@@ -58,9 +58,11 @@ export class ApiError extends Error {
     this.retryAfterSeconds = retryAfterSeconds;
   }
 }
-type MutationOptions = { expectedUser: string } & (
-  { key: string } | { rosterVersion: string }
-);
+type MutationOptions = {
+  expectedUser: string;
+  key?: string;
+  rosterVersion?: string;
+};
 async function request(
   path: string,
   method = "GET",

@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { KeyRound } from "lucide-react";
-import { api, message } from "./client";
+import { api, ApiError, message } from "./client";
 
 type Scope = "events:read" | "events:publish";
 type KeyMetadata = {
@@ -12,17 +12,47 @@ type KeyMetadata = {
   revokedAt: string | null;
 };
 
-export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
+type KeyRequest = { requestId: string; name: string; scope: Scope };
+type Issuance = { id: string; token?: string };
+
+export function ApiKeys({
+  root,
+  accountId,
+}: {
+  root: string;
+  accountId: string | null;
+}) {
   const path = `${root}/keys`;
+  // Only the request is kept across navigation/reload in this tab, never its response.
+  const storageKey = `key-request:${accountId}:${root}`;
+  const [pending, setPending] = useState<KeyRequest | null>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
+    } catch {
+      return null;
+    }
+  });
   const [rows, setRows] = useState<KeyMetadata[] | null>(null);
   const [revision, setRevision] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   // Kept only while this tab of this workspace is mounted.
-  const [issued, setIssued] = useState<{ id: string; token: string } | null>(
-    null,
-  );
+  const [issued, setIssued] = useState<Issuance | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  function dismiss() {
+    // A late rejection or revocation from a previous visit must not clear a newer request.
+    if (!mounted.current) return;
+    sessionStorage.removeItem(storageKey);
+    setIssued(null);
+    setPending(null);
+  }
   useEffect(() => {
     const ctrl = new AbortController();
     setRows(null);
@@ -44,23 +74,62 @@ export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
   const refresh = () => setRevision((value) => value + 1);
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy || issued || offline) return;
+    if (busy || issued || !accountId) return;
     const form = e.currentTarget;
     const data = new FormData(form);
     setBusy(true);
     setActionError("");
     try {
-      const { id, token } = await api<{ id: string; token: string }>(
-        path,
-        "POST",
-        { name: data.get("name"), scope: data.get("scope") },
+      const attempt = pending ?? {
+        requestId: crypto.randomUUID(),
+        name: String(data.get("name")).trim(),
+        scope: data.get("scope") as Scope,
+      };
+      if (!attempt.name) {
+        setActionError("Enter a key name.");
+        return;
+      }
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(attempt));
+      } catch {
+        setActionError(
+          "Enable session storage in this tab to create a recoverable key.",
+        );
+        return;
+      }
+      setPending(attempt);
+      const result = await api<Issuance>(
+        `${root}/key-requests/${attempt.requestId}`,
+        "PUT",
+        { name: attempt.name, scope: attempt.scope },
+        undefined,
+        { expectedUser: accountId },
       );
-      setIssued({ id, token });
-      form.reset();
+      setIssued(result);
       refresh();
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.status === 400 &&
+        ["invalid_key_request", "invalid_request"].includes(error.code ?? "")
+      ) {
+        dismiss();
+        setActionError(
+          "Key request rejected. Check the key name and permission, then try again.",
+        );
+        return;
+      }
+      if (
+        error instanceof ApiError &&
+        error.code === "session_account_mismatch"
+      ) {
+        setActionError(
+          "The signed-in account changed. Return to the original account and reload this tab to retry.",
+        );
+        return;
+      }
       setActionError(
-        `Could not confirm key creation: ${message(error)}. Check the list before trying again.`,
+        `Could not confirm key creation: ${message(error)}. Retry this request to check or finish it.`,
       );
       refresh();
     } finally {
@@ -68,12 +137,12 @@ export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
     }
   }
   async function revoke(id: string) {
-    if (busy || offline) return;
+    if (busy) return;
     setBusy(true);
     setActionError("");
     try {
       await api(`${path}/${id}`, "DELETE");
-      if (issued?.id === id) setIssued(null);
+      if (issued?.id === id) dismiss();
     } catch (error) {
       setActionError(`Could not confirm revocation: ${message(error)}.`);
     } finally {
@@ -87,28 +156,41 @@ export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
         <div className="panel-head">
           <h2>Create a key</h2>
         </div>
-        <form className="inline-form key-form" onSubmit={create}>
-          <label>
-            Key name
-            <input
-              name="name"
-              required
-              maxLength={128}
-              placeholder="e.g. Order publisher"
-            />
-          </label>
-          <label>
-            Permission
-            <select name="scope" defaultValue="events:read">
-              <option value="events:read">Read events</option>
-              <option value="events:publish">Publish events</option>
-            </select>
-          </label>
-          <button className="primary" disabled={busy || offline || !!issued}>
-            Create key
-          </button>
-        </form>
-        {issued && (
+        {!issued && (
+          <form className="inline-form key-form" onSubmit={create}>
+            <label>
+              Key name
+              <input
+                name="name"
+                required
+                maxLength={128}
+                defaultValue={pending?.name}
+                disabled={busy || !!pending}
+                placeholder="e.g. Order publisher"
+              />
+            </label>
+            <label>
+              Permission
+              <select
+                name="scope"
+                defaultValue={pending?.scope ?? "events:read"}
+                disabled={busy || !!pending}
+              >
+                <option value="events:read">Read events</option>
+                <option value="events:publish">Publish events</option>
+              </select>
+            </label>
+            <button className="primary" disabled={busy || !accountId}>
+              {pending ? "Retry key request" : "Create key"}
+            </button>
+          </form>
+        )}
+        {!accountId && (
+          <p role="alert">
+            Reload the workspace to confirm your account before creating a key.
+          </p>
+        )}
+        {issued?.token && (
           <div className="key-secret">
             <label>
               New API key
@@ -120,7 +202,21 @@ export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
               />
             </label>
             <p>Save this token now. You won’t be able to view it again.</p>
-            <button onClick={() => setIssued(null)}>Dismiss token</button>
+            <button onClick={dismiss} disabled={busy}>
+              Dismiss token
+            </button>
+          </div>
+        )}
+        {issued && !issued.token && (
+          <div className="key-secret">
+            <p role="status">
+              Key identified: <code>{issued.id}</code>. Its token was returned
+              only at creation. If you didn’t save it, revoke this key before
+              creating a replacement.
+            </p>
+            <button onClick={dismiss} disabled={busy}>
+              Dismiss result
+            </button>
           </div>
         )}
       </section>
@@ -132,7 +228,7 @@ export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
       <section className="panel" aria-label="Organization keys">
         <div className="panel-head">
           <h2>Organization keys</h2>
-          <button onClick={refresh} disabled={busy || offline}>
+          <button onClick={refresh} disabled={busy}>
             Refresh list
           </button>
         </div>
@@ -152,6 +248,9 @@ export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
               <KeyRound size={18} aria-hidden="true" />
               <span>
                 <strong>{k.name}</strong>
+                {issued?.id === k.id && !issued.token && (
+                  <small>Recovered key</small>
+                )}
                 <small>
                   {k.scope} · <code>{k.id}</code>
                 </small>
@@ -164,8 +263,8 @@ export function ApiKeys({ root, offline }: { root: string; offline: boolean }) {
               </span>
               {!k.revokedAt && (
                 <button
-                  disabled={busy || offline}
-                  aria-label={`Revoke ${k.name}`}
+                  disabled={busy}
+                  aria-label={`Revoke ${k.name}, ${k.id}`}
                   onClick={() => void revoke(k.id)}
                 >
                   Revoke
