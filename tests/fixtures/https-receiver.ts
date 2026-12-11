@@ -1,9 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { fixtureCertificate } from "./tls-certificate.ts";
 import https from "node:https";
 import type { RequestListener, IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -20,45 +16,9 @@ export async function localTLS(
   const address = "93.184.216.34";
   const secondHost = "other.example.test",
     secondAddress = "93.184.216.35";
-  const gitOpenSSL = join(
-    process.env.ProgramFiles ?? "C:\\Program Files",
-    "Git",
-    "usr",
-    "bin",
-    "openssl.exe",
+  const { key, cert } = await fixtureCertificate(
+    ...(second ? [host, secondHost] : [host]),
   );
-  const dir = await mkdtemp(join(tmpdir(), "relay-tls-"));
-  let key: Buffer, cert: Buffer;
-  try {
-    execFileSync(
-      process.platform === "win32" && existsSync(gitOpenSSL)
-        ? gitOpenSSL
-        : "openssl",
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "1",
-        "-subj",
-        `/CN=${host}`,
-        "-addext",
-        `subjectAltName=DNS:${host}${second ? ",DNS:" + secondHost : ""}`,
-        "-keyout",
-        "key.pem",
-        "-out",
-        "cert.pem",
-      ],
-      { cwd: dir, stdio: "ignore" },
-    );
-    [key, cert] = await Promise.all(
-      ["key.pem", "cert.pem"].map((f) => readFile(join(dir, f))),
-    );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
   const server = https.createServer({ key, cert }, handler);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

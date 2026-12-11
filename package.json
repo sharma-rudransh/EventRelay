@@ -13,6 +13,7 @@
     "demo": "node scripts/quickstart.mjs",
     "check:openapi": "node scripts/check-openapi.mjs",
     "check:release": "node scripts/check-release.mjs",
+    "check:https": "node scripts/check-release.mjs --https",
     "check:restore": "vitest run tests/restore/installation.test.ts",
     "check:retry-outages": "node --env-file-if-exists=.env scripts/check-retry-outages.mjs",
     "build:dashboard": "npm run build --workspace @eventrelay/dashboard",

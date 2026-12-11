@@ -66,6 +66,8 @@ jobs:
       - name: Verify dashboard retry and disconnect recovery
         run: |
           npm run test:browser
+      - name: Verify sign-in and delivery through a same-host HTTPS proxy
+        run: npm run check:https
       - name: Measure a small three-worker release run
         run: npm run check:release -- 9
       - name: Verify interrupted demo removes its project

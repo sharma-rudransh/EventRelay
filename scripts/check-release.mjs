@@ -18,9 +18,10 @@ import {
   tearDownReleaseProject,
 } from "./check-worker-recovery.mjs";
 
+const httpsOnly = process.argv[2] === "--https";
 const count = Number(process.argv[2] ?? 90);
 assert.ok(
-  Number.isInteger(count) && count >= 3 && count <= 10000,
+  httpsOnly || (Number.isInteger(count) && count >= 3 && count <= 10000),
   "Use 3 to 10000 events",
 );
 const project = "eventrelay-release-" + randomUUID();
@@ -77,6 +78,25 @@ console.log("Release check using disposable Compose project", project);
 // Build the image used for the teardown lock before creating stack resources.
 compose(["build", "migrate"]);
 try {
+  if (httpsOnly) {
+    const { checkHttpsInstallation } =
+      await import("./check-https-installation.mjs");
+    await checkHttpsInstallation(env, compose);
+  } else {
+    summary = await checkRelease();
+  }
+} finally {
+  await tearDownReleaseProject(env, (args) =>
+    compose(["--profile", "retention", ...args]),
+  );
+}
+
+// Let a signal queued during synchronous Docker teardown reach its handler.
+await afterPoll();
+controller.signal.throwIfAborted();
+if (summary) console.log(JSON.stringify(summary, null, 2));
+
+async function checkRelease() {
   // Finish core startup before Compose can cancel a pending dependency wait
   // because the optional monitor failed to provision.
   const missingMonitorSecret = { QUEUE_MONITOR_PASSWORD: "" };
@@ -349,13 +369,5 @@ try {
   const interrupt = () => controller.abort();
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
-  summary = await benchmark(env, count, controller.signal);
-} finally {
-  await tearDownReleaseProject(env, (args) =>
-    compose(["--profile", "retention", ...args]),
-  );
+  return benchmark(env, count, controller.signal);
 }
-// Let a signal queued during synchronous Docker teardown reach its handler.
-await afterPoll();
-controller.signal.throwIfAborted();
-console.log(JSON.stringify(summary, null, 2));

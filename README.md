@@ -4,6 +4,8 @@ EventRelay is a webhook delivery platform in development. Its API accepts tenant
 
 **Try one delivery:** With Node 24.20+ (24.x) and Docker Compose running, run `npm run demo` (`npm.cmd run demo` in Windows PowerShell). From a fresh checkout, this starts an isolated stack, publishes an `order.created` event, prints the receiver's recorded HTTP 200 and removes the demo data. No `.env` or host `npm ci` is needed. See the [developer quickstart](docs/quickstart.md) for the curl and Node publishers and a runnable receiver.
 
+**Self-hosted HTTPS:** To serve the dashboard and API behind a same-host TLS proxy, follow the [HTTPS installation and delivery check](docs/self-hosted-https.md). The API and PostgreSQL host ports stay on loopback.
+
 ## Run locally
 
 Use Node.js 24.20 or later in the 24.x line and its bundled npm. From the repository root, install the locked dependencies:
