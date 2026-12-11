@@ -169,6 +169,15 @@ If publishes succeed but deliveries appear stuck, run `npm run --silent queue:st
 - `{"oldestDueAgeMs":12000}`: the oldest claimable job became due 12 seconds ago, including jobs whose previous worker lease expired. Compare several samples; a growing age means work is waiting, not necessarily that the worker is stopped. Check `docker compose ps worker` and `docker compose logs worker`.
 - A database error prints `Queue status unavailable` and exits nonzero. This is different from an empty queue.
 
+**Investigate retries.** Run `npm run --silent queue:status -- --details`, or `docker compose exec -T api node packages/database/src/queue-status-cli.ts --details` in Compose. Use the operator's database settings. The report takes one read-only snapshot for the whole installation; the five-second monitor still reads only queue age and its login cannot run the detailed report.
+
+- `asOf`, `oldestDueAgeMs`, `retries`: at the snapshot time, `due` counts deliveries waiting to retry now and `scheduled` counts deliveries waiting for a future retry. Both count only `retry_wait` rows. For example, after a 503, `oldestDueAgeMs: null` with `scheduled: 1` means a retry is waiting for its scheduled time. It does not mean the worker is stuck.
+- `firstAttemptWait`: sample count and p95 milliseconds from event creation to the delivery's first recorded attempt. Only first attempts **started in the last 15 minutes** count. Retries and replays do not add another first attempt. No samples gives `p95Ms: null`.
+- `attemptsLast15Minutes`: counts attempts started in that same window by their recorded outcome at `asOf`: `delivered`, `failed`, `abandoned`, or `unfinished` (no outcome recorded yet). A 503 followed by a 200 counts as one failed attempt and one delivered attempt, even though the retry backlog is now empty.
+- `endpointsWithFailures`: up to ten endpoint IDs ordered by failed attempts in the window, highest first. An endpoint can remain listed after recovery. No payloads or destination URLs appear. A timeout, unavailable database or insufficient privileges exits nonzero with `Queue status unavailable`; an empty report exits successfully.
+
+Migration 021 indexes attempt start times for the report. On an existing installation, schedule the index build in a maintenance window; it can block attempt writes until it finishes.
+
 ### Retries and dead letters
 
 Each queued delivery has a **two-hour window** to start attempts. PostgreSQL stores the deadline and the next eligible time, shown as `nextAttemptAt` while waiting. Restarting a worker does not reset either time. A receiver outage can still fill the organization's 64 active delivery slots; a new publish that needs another slot receives `429 delivery_queue_full`.
