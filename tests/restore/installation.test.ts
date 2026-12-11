@@ -17,6 +17,7 @@ import {
 } from "../../packages/database/src/ingestion.ts";
 import { migrate } from "../../packages/database/src/migrate.ts";
 import { provisionMonitor } from "../../packages/database/src/provision-monitor.ts";
+import { provisionWorker } from "../../packages/database/src/provision-worker.ts";
 import { queueDetails } from "../../packages/database/src/queue-details.ts";
 import { queueStatus } from "../../packages/database/src/queue-status.ts";
 import { localTLS } from "../fixtures/https-receiver.ts";
@@ -26,6 +27,11 @@ const origin = "http://127.0.0.1:3000";
 const type = "restore.order";
 const mutation = { "X-EventRelay-Request": "1" };
 const secret = () => randomBytes(32).toString("hex");
+function workerPool(db: Pool) {
+  const password = secret();
+  vi.stubEnv("WORKER_DB_PASSWORD", password);
+  return new Pool({ ...db.options, user: "eventrelay_worker", password });
+}
 const publish = (db: Pool, org: string, key: string) =>
   publishEvent(db, org, key, type, {});
 const effectCount = (store: DatabaseSync) =>
@@ -79,9 +85,23 @@ async function capture(db: Pool, container: string, dir: string) {
     }
     receiver(req, res);
   });
+  const worker = workerPool(db);
   try {
     vi.stubEnv("QUEUE_MONITOR_PASSWORD", secret());
     await provisionMonitor(db);
+    await provisionWorker(db);
+    await expect(
+      worker.query("SELECT id FROM public.session LIMIT 0"),
+    ).rejects.toMatchObject({ code: "42501" });
+    await expect(
+      worker.query("CREATE TABLE public.worker_ddl_check(id integer)"),
+    ).rejects.toMatchObject({ code: "42501" });
+    await expect(
+      worker.query("UPDATE endpoint_signing_keys SET sealed=NULL WHERE false"),
+    ).rejects.toMatchObject({ code: "42501" });
+    await expect(
+      worker.query("UPDATE destination_revisions SET url=url WHERE false"),
+    ).rejects.toMatchObject({ code: "42501" });
     vi.stubEnv("EVENTRELAY_RECEIVER_HOSTS", tls.host);
     vi.stubEnv("EVENTRELAY_DELIVERY_HOSTS", tls.host);
     vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", master);
@@ -124,7 +144,7 @@ async function capture(db: Pool, container: string, dir: string) {
       destinationRevision: 1,
       signingRevision: 1,
     }).expect(200);
-    const poll = verifiedWorker(db, undefined, null);
+    const poll = verifiedWorker(worker, undefined, null);
 
     const replay = await publish(db, org, "replay");
     expect(replay.status).toBe(202);
@@ -192,6 +212,7 @@ async function capture(db: Pool, container: string, dir: string) {
       before: await fingerprint(db),
     };
   } finally {
+    await worker.end();
     await tls.close();
     vi.unstubAllEnvs();
   }
@@ -246,10 +267,12 @@ async function recover(
     received.push(String(req.headers["x-eventrelay-delivery-id"]));
     receiver(req, res);
   });
+  const worker = workerPool(db);
   try {
     const { org } = source;
     vi.stubEnv("QUEUE_MONITOR_PASSWORD", secret());
     await provisionMonitor(db);
+    await provisionWorker(db);
     const grants =
       await db.query(`SELECT has_table_privilege('eventrelay_queue_monitor','queue_due_metric','SELECT') AS metric,
       has_table_privilege('eventrelay_queue_monitor','events','SELECT') AS tenant_data`);
@@ -276,7 +299,7 @@ async function recover(
     vi.stubEnv("EVENTRELAY_RECEIVER_HOSTS", tls.host);
     vi.stubEnv("EVENTRELAY_DELIVERY_HOSTS", tls.host);
     vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", "");
-    expect(await verifiedWorker(db, undefined, null)()).toBe(false);
+    expect(await verifiedWorker(worker, undefined, null)()).toBe(false);
     expect(received).toEqual([]);
     expect(await fingerprint(db)).toEqual(source.before);
 
@@ -298,7 +321,7 @@ async function recover(
     );
 
     // Pausing prevents new fan-out; already queued work must still complete.
-    const poll = verifiedWorker(db, undefined, null);
+    const poll = verifiedWorker(worker, undefined, null);
     for (let i = 0; i < 2; i++)
       await expect.poll(poll, { timeout: 6000, interval: 100 }).toBe(true);
     expect(
@@ -337,6 +360,7 @@ async function recover(
     ).toEqual(received.map((delivery_id) => ({ delivery_id })));
     expect(effectCount(store)).toBe(2); // Original effect plus the successful owner replay.
   } finally {
+    await worker.end();
     await tls.close();
     vi.unstubAllEnvs();
   }

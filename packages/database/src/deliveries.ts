@@ -97,7 +97,8 @@ export async function claimDelivery(
           -- that abandoned claim so an owner can replay this distinct cycle.
           attempt_count = CASE WHEN d.stop_after_attempt OR (c.expired AND c.previous_number > d.cycle_start)
             THEN c.previous_number ELSE c.previous_number + 1 END
-       FROM candidate c WHERE d.id = c.id RETURNING d.*, c.previous_number
+        FROM candidate c WHERE d.id = c.id RETURNING d.id,d.organization_id,d.event_id,
+          d.endpoint_id,d.destination_revision,d.state,d.available_at,d.attempt_count,d.cycle_start,c.previous_number
      ), abandoned AS (
        UPDATE delivery_attempts a SET finished_at = clock_timestamp(), outcome = 'abandoned'
        FROM claimed c WHERE a.delivery_id = c.id AND a.number = c.previous_number AND a.outcome IS NULL

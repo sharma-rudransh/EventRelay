@@ -46,6 +46,7 @@ jobs:
           export BETTER_AUTH_SECRET="$(openssl rand -hex 32)"
           export EVENTRELAY_ALLOW_SIGNUP=true
           export QUEUE_MONITOR_PASSWORD="$(openssl rand -hex 32)"
+          export WORKER_DB_PASSWORD="$(openssl rand -hex 32)"
           export WEBHOOK_SIGNING_KEY="$(openssl rand -hex 32)"
           docker compose --profile app up --build --wait --wait-timeout 90 api worker
           docker compose --profile app up --wait --wait-timeout 90 queue-monitor
@@ -59,6 +60,8 @@ jobs:
           npm run test:inbox
       - name: Restore delivery history, signing keys and receiver receipts into a fresh installation
         run: npm run check:restore
+      - name: Deliver queued work after upgrading the worker login
+        run: npx --no-install vitest run tests/upgrade/worker-login.test.ts
       - name: Verify dashboard retry and disconnect recovery
         run: |
           npm run test:browser

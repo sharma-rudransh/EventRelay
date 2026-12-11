@@ -91,6 +91,8 @@ services:
     command: ["node", "apps/worker/src/server.ts"]
     environment:
       <<: *db-env
+      PGUSER: eventrelay_worker
+      PGPASSWORD: ${WORKER_DB_PASSWORD:-}
       EVENTRELAY_COMPOSE: "1"
       WEBHOOK_SIGNING_KEY: ${WEBHOOK_SIGNING_KEY:-}
       EVENTRELAY_RECEIVER_HOSTS: ${EVENTRELAY_RECEIVER_HOSTS:-}
@@ -108,8 +110,16 @@ services:
       timeout: 3s
       retries: 2
     depends_on:
-      migrate: { condition: service_completed_successfully }
+      provision-worker: { condition: service_completed_successfully }
       receiver: { condition: service_started }
+  provision-worker:
+    <<: *app
+    command: ["node", "packages/database/src/provision-worker-cli.ts"]
+    environment:
+      <<: *db-env
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
   retention:
     <<: *app
     profiles: [retention]

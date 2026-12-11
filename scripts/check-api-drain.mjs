@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { createInterface } from "node:readline";
 import { Client } from "pg";
 
 const exec = promisify(execFile);
@@ -42,6 +43,46 @@ export async function checkApiDrain(env, compose) {
         body: JSON.stringify({ type: "drain.check", data: {} }),
         signal: AbortSignal.timeout(20000),
       });
+    // Arm the in-container probe before taking the lock. Starting a second
+    // docker exec while holding it can exhaust the API's 750 ms lock budget.
+    const probe = exec(
+      "docker",
+      [
+        "exec",
+        api,
+        "node",
+        "--input-type=module",
+        "-e",
+        `
+      import { connect } from 'node:net';
+      import { setTimeout as delay } from 'node:timers/promises';
+      const open = () => new Promise((resolve, reject) => {
+        const socket = connect(3000, '127.0.0.1', () => { socket.end(); resolve(); });
+        socket.once('error', reject);
+      });
+      await open();
+      console.log('listening');
+      const deadline = Date.now() + 10000;
+      for (;;) {
+        try { await open(); } catch (error) {
+          if (error.code !== 'ECONNREFUSED') throw error;
+          console.log('closed');
+          break;
+        }
+        if (Date.now() >= deadline) throw Error('API listener did not close');
+        await delay(10);
+      }
+    `,
+      ],
+      { timeout: 15000 },
+    );
+    // Require both markers below. The API can exit and end the exec session
+    // after its last marker; an early failure closes stdout instead.
+    probe.catch(() => {});
+    const lines = createInterface({ input: probe.child.stdout })[
+      Symbol.asyncIterator
+    ]();
+    assert.equal((await lines.next()).value, "listening");
     await db.query("BEGIN");
     await db.query("LOCK TABLE events IN SHARE MODE");
     const pending = publish();
@@ -61,34 +102,7 @@ export async function checkApiDrain(env, compose) {
     }
     const stop = exec("docker", ["stop", api], { timeout: 20000 });
     stop.catch(() => {});
-    const until = Date.now() + 5000;
-    while (
-      !compose(["logs", "--tail", "20", "api"], true).includes(
-        "API draining active requests",
-      )
-    ) {
-      assert.ok(Date.now() < until, "API did not receive its stop signal");
-      await delay(50);
-    }
-    // A new probe cannot receive an HTTP response once server.close() has
-    // closed the listener. Check from inside the container, without the
-    // host port forwarder, while the original request is still in flight.
-    await exec(
-      "docker",
-      [
-        "exec",
-        api,
-        "node",
-        "-e",
-        `
-      require('node:assert/strict').rejects(
-        fetch('http://127.0.0.1:3000/ready', {signal: AbortSignal.timeout(1000)}),
-        e => e.cause?.code === 'ECONNREFUSED'
-      ).catch(() => process.exit(1));
-    `,
-      ],
-      { timeout: 3000 },
-    );
+    assert.equal((await lines.next()).value, "closed");
     await db.query("COMMIT");
     const accepted = await pending;
     assert.equal(accepted.status, 202);
