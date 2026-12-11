@@ -57,6 +57,8 @@ jobs:
           docker compose --profile app cp api:/app/apps/dashboard/out apps/dashboard/out
           npx playwright install --with-deps chromium
           npm run test:inbox
+      - name: Restore delivery history, signing keys and receiver receipts into a fresh installation
+        run: npm run check:restore
       - name: Verify dashboard retry and disconnect recovery
         run: |
           npm run test:browser

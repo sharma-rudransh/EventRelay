@@ -13,7 +13,7 @@ The scheduler examines up to 50 due **events** per transaction using the `events
 
 ## Preview, enable and stop
 
-Use the intended Compose project and database. First update the app image and apply migrations as in [Run locally](../README.md#run-locally). Before enabling deletion, take a PostgreSQL backup and verify it restores in a separate database with sending and retention stopped. Stopping the scheduler cannot undo a committed batch.
+Use the intended Compose project and database. First update the app image and apply migrations as in [Run locally](../README.md#run-locally). Before enabling deletion, [back up and rehearse a restore](installation-restore.md) with sending and retention stopped. Stopping the scheduler cannot undo a committed batch.
 
 **If a backup is your rollback point, keep cleanup off for the whole rollback window.** Stop all retention processes and let any in-flight batch finish **before** taking the snapshot. Leave them stopped even if publishing and delivery resume. This preserves the source records for events published, delivered or replayed after the snapshot. Enable cleanup only when you have closed that rollback window. To establish a new point for a later upgrade, stop cleanup again before taking the new snapshot.
 

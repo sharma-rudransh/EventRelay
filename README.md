@@ -41,6 +41,8 @@ The [OpenAPI contract](docs/openapi.yaml) describes the public API and the sessi
 
 **Event history retention is opt-in.** The normal app profile does not expire history. To preview and enable the 30-day cleanup policy, see [Event retention](docs/event-retention.md). Once an event is deleted, its publish idempotency key can create a new event and new deliveries.
 
+For backups, see [Restore an EventRelay installation](docs/installation-restore.md). Run `npm run check:restore` to exercise a cold restore with synthetic data and two disposable PostgreSQL clusters.
+
 Owners can [verify and activate an HTTPS receiver](docs/receiver-verification.md#activate-for-future-events) on an operator-approved host. A fixed signed test must succeed before activation. Later publishes use the new URL; already accepted deliveries keep their original URL through retry and replay.
 
 **Troubleshoot an API 500:** Take the `X-Request-ID` response header and find the matching `requestId` in `docker compose logs api`. The `api_request_error` JSON record contains the HTTP method, the configured route pattern (not the requested URL), and a safe error code. For example, `db_missing_relation` means PostgreSQL could not find a required table. Unknown causes use `internal_error`. The response body stays `{"error":"internal_error"}`. This is error logging, not an access log: ordinary client errors, rate limits, and an unavailable readiness probe do not create these records.
