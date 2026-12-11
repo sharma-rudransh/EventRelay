@@ -40,8 +40,18 @@ dst() { docker compose -f "${COMPOSE_FILE_PATH:?}" --env-file "${DEST_ENV:?}" -p
 3. Restore the receiver directory into the **empty destination** receiver volume, readable and writable by the image's `node` user (directory mode `0700`). With the receiver stopped, check `PRAGMA integrity_check` on the restored SQLite database and compare receipt IDs and effect counts with the source. Restore protected config and signing material through the normal secret mechanism. On a rehearsal, route **only** to controlled test receivers; a restored queue still contains its original URLs.
 
    ```sh
-   dst --profile app run --rm --no-deps -v "$PWD/receiver-backup:/backup:ro" receiver sh -ec 'd=/var/lib/eventrelay-receiver; test -f /backup/receipts.sqlite; test -z "$(ls -A "$d")"; cp -R /backup/. "$d/"'
+   # Run as the host operator who owns receiver-backup, using a new archive path.
+   (umask 077; set -C; tar -C ./receiver-backup -cf - . > ./receiver-backup.tar) &&
+     dst --profile app run --rm -T --no-deps receiver sh -ec '
+       d=/var/lib/eventrelay-receiver
+       test -z "$(ls -A "$d")"
+       umask 077
+       tar --no-same-owner --no-same-permissions -xf - -C "$d"
+       test -s "$d/receipts.sqlite"
+     ' < ./receiver-backup.tar
    ```
+
+   The host operator reads the private backup; the container's `node` user reads only the archive stream and owns the restored files. The host and container user IDs need not match. If extraction or verification fails, keep the receiver stopped and retry into a fresh empty volume.
 
 4. Compare the migration ledger, endpoint pauses and retirements, subscriptions and pinned destination revisions, event keys, pending deliveries, attempts and replay records to the stopped source. Compare current memberships, revoked credentials and current signing revisions too: an older backup may reintroduce access. Reconcile any work and receiver effects after the recovery point. If an ID, key, or effect cannot be accounted for, keep traffic and workers stopped. Starting a worker to “see what happens” can deliver a real pending job.
 5. In the isolated rehearsal, sign in, verify a restored signature at the controlled receiver and retry an already recorded delivery ID. Check for a second acknowledgement but only one effect for that ID. For cutover, keep the old installation fenced; start the reconciled receiver and matching worker before reopening publishing. Leave retention off until the rollback window is closed.
@@ -56,6 +66,6 @@ npm run check:restore
 
 The drill uses two fresh loopback-only PostgreSQL containers in succession, temporary receiver databases, random keys, and the real API, worker and receiver code with a private TLS fixture. It compares the restored data before workers run. A worker missing the endpoint wrapping key must make no request and consume no attempt. With the key restored, an owner replay and an automatic retry of a lost acknowledgement must both return HTTP 200 with their original delivery IDs. The paused endpoint must receive no newly published work; the two distinct deliveries must produce exactly two receiver effects in total.
 
-In a separate local check with PostgreSQL 18.7 and two disposable Compose projects, the file-copy procedure above restored the controlled receiver's original effect count of one. The destination monitor became healthy, and a fresh signed delivery received HTTP 200 and advanced the count to two.
+In a separate local check with PostgreSQL 18.7 and two disposable Compose projects, restoring the controlled receiver's volume preserved its original effect count of one. The destination monitor became healthy, and a fresh signed delivery received HTTP 200 and advanced the count to two.
 
 This exercises the stock delivery and recovery path, not a live upgrade, external receiver backups or a guarantee about downtime. Normal completion and assertion failures clean up the drill's disposable containers and temp files. If interrupted, remove only the drill container identified in its output and its private temporary directory.
