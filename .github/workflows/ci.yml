@@ -61,7 +61,7 @@ jobs:
           npm run test:inbox
       - name: Restore delivery history, signing keys and receiver receipts into a fresh installation
         run: npm run check:restore
-      - name: Verify populated API and worker login upgrades
+      - name: Verify populated runtime login upgrades
         run: npx --no-install vitest run tests/upgrade
       - name: Verify dashboard retry and disconnect recovery
         run: |

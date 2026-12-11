@@ -19,13 +19,14 @@ Use the intended Compose project and database. First update the app image and ap
 
 If cleanup ran during the window, the snapshot and source may both lack an event that was published, delivered and then expired. A receiver receipt cannot recover its publish key or attempt history. Use independently preserved records covering the gap or a verified later recovery point with complete evidence. If you cannot establish what was sent and reconcile its effects, keep publishing and workers stopped; do not republish to fill the gap.
 
-1. Preview the next batch. This runs a read-only transaction, reports counts and exits; it does not start the scheduler:
+1. Leave all schedulers stopped for upgrade or password rotation. Add `RETENTION_DB_PASSWORD` to the installation environment: generate a separate 64-character hex secret as in the README. Apply migration 024 before provisioning. It adds a lock-only column and a login identity record; it does not create a login or run cleanup. Provision the login, then preview the next batch:
 
    ```sh
+   docker compose --profile retention run --rm --no-deps provision-retention
    docker compose --profile retention run --rm --no-deps retention node packages/database/src/retention-cli.ts --preview
    ```
 
-   `examined` is the number of due events inspected, `eligible` is how many qualify in that snapshot, and `deleted` is zero. This is one batch, not a total for the database. Repeating the preview does not advance it. Actual cleanup rechecks under locks.
+   Continue only if provisioning succeeds. A missing password, conflicting role identity or unexpected grants must be resolved before startup; there is no fallback to the installation login. Preview uses a read-only transaction. `examined` is the number of due events inspected, `eligible` is how many qualify in that snapshot, and `deleted` is zero. Repeating the preview does not advance it. Actual cleanup rechecks under locks.
 
 2. Once the retention period and backup are acceptable, explicitly start the service:
 
@@ -39,3 +40,5 @@ If cleanup ran during the window, the snapshot and source may both lack an event
 3. To pause cleanup, run `docker compose --profile retention stop retention`. An in-flight batch can finish. Stop this optional service explicitly before an upgrade or restore; stopping the app profile alone is not sufficient. Keep retention stopped when inspecting a restored backup: existing timestamps are restored too.
 
 Retention does not delete organizations, endpoints, retirement receipts, memberships, API keys, signing keys or receiver-side receipts. A retirement receipt can still reference a delivery whose history expired. The controlled receiver keeps its deduplication receipts in its own SQLite volume; external receivers set their own retention policy. A PostgreSQL backup alone is not a backup of those receipts or the operator's signing-key recovery material.
+
+Protect `eventrelay_retention` as a deletion credential. It can read scheduling timestamps, event IDs and delivery states, postpone checks, and delete event rows across tenants (with cascading history deletion). The scheduler enforces the age and batch limits; direct SQL with this credential is not limited to eligible events. It cannot read event payloads, sessions or signing keys, rewrite delivery outcomes, or change the installation schema. To retire this access on rollback, stop the scheduler, have the DBA verify the registered role, disable login, clear its password and close its sessions. To re-enable on upgrade, verify the same role, enable login with its password still cleared, then provision with a fresh secret and preview before starting cleanup.

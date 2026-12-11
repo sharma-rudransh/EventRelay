@@ -12,6 +12,7 @@ import {
 import { benchmark } from "./measure-deliveries.mjs";
 import { checkApiDrain } from "./check-api-drain.mjs";
 import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
+import { checkRetentionLogin } from "./check-retention-login.mjs";
 import {
   runRecoveryDrill,
   tearDownReleaseProject,
@@ -35,6 +36,7 @@ const env = {
   PGPASSWORD: secret(),
   WORKER_DB_PASSWORD: secret(),
   API_DB_PASSWORD: secret(),
+  RETENTION_DB_PASSWORD: "",
   QUEUE_MONITOR_PASSWORD: secret(),
   BETTER_AUTH_SECRET: secret(),
   EVENTRELAY_ALLOW_SIGNUP: "true",
@@ -187,6 +189,7 @@ try {
     timeout: 30000,
   });
   console.log("API and worker delivered an event with monitor setup rejected.");
+  await checkRetentionLogin(compose);
   await checkMonitorProvisioning(env, compose);
   compose(["up", "--wait", "--wait-timeout", "120", "queue-monitor"]);
   // The cold-start smoke already delivered one smoke.check. Replace the
@@ -348,7 +351,9 @@ try {
   process.on("SIGTERM", interrupt);
   summary = await benchmark(env, count, controller.signal);
 } finally {
-  await tearDownReleaseProject(env, compose);
+  await tearDownReleaseProject(env, (args) =>
+    compose(["--profile", "retention", ...args]),
+  );
 }
 // Let a signal queued during synchronous Docker teardown reach its handler.
 await afterPoll();

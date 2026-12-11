@@ -1,11 +1,11 @@
 import type { Pool } from "pg";
 import { transaction } from "./admission.ts";
 
-// Only the two internal callers supply SQL identifiers. "*" means a whole
+// Only internal callers supply SQL identifiers. "*" means a whole
 // relation grant; otherwise the value lists the permitted column names.
 export async function provisionRuntime(
   db: Pool,
-  service: "api" | "worker",
+  service: "api" | "worker" | "retention",
   grants: Record<string, Record<string, string>>,
 ) {
   const variable = `${service.toUpperCase()}_DB_PASSWORD`;

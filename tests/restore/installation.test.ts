@@ -19,6 +19,8 @@ import { migrate } from "../../packages/database/src/migrate.ts";
 import { provisionMonitor } from "../../packages/database/src/provision-monitor.ts";
 import { provisionWorker } from "../../packages/database/src/provision-worker.ts";
 import { provisionApi } from "../../packages/database/src/provision-api.ts";
+import { provisionRetention } from "../../packages/database/src/provision-retention.ts";
+import { retentionBatch } from "../../packages/database/src/retention.ts";
 import { queueDetails } from "../../packages/database/src/queue-details.ts";
 import { queueStatus } from "../../packages/database/src/queue-status.ts";
 import { localTLS } from "../fixtures/https-receiver.ts";
@@ -98,6 +100,8 @@ async function capture(db: Pool, container: string, dir: string) {
     await provisionMonitor(db);
     await provisionWorker(db);
     await provisionApi(db);
+    vi.stubEnv("RETENTION_DB_PASSWORD", secret());
+    await provisionRetention(db);
     await expect(
       worker.query("SELECT id FROM public.session LIMIT 0"),
     ).rejects.toMatchObject({ code: "42501" });
@@ -284,6 +288,19 @@ async function recover(
     await provisionMonitor(db);
     await provisionWorker(db);
     await provisionApi(db);
+    const retentionPassword = secret();
+    vi.stubEnv("RETENTION_DB_PASSWORD", retentionPassword);
+    await provisionRetention(db);
+    const retention = new Pool({
+      ...db.options,
+      user: "eventrelay_retention",
+      password: retentionPassword,
+    });
+    try {
+      expect((await retentionBatch(retention, "preview")).deleted).toBe(0);
+    } finally {
+      await retention.end();
+    }
     const grants =
       await db.query(`SELECT has_table_privilege('eventrelay_queue_monitor','queue_due_metric','SELECT') AS metric,
       has_table_privilege('eventrelay_queue_monitor','events','SELECT') AS tenant_data`);

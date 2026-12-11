@@ -37,6 +37,8 @@ dst() { docker compose -f "${COMPOSE_FILE_PATH:?}" --env-file "${DEST_ENV:?}" -p
 
    These commands must select the **destination** project. `--no-acl` skips the old API, worker and monitor grants. Set distinct fresh `API_DB_PASSWORD`, `WORKER_DB_PASSWORD` and `QUEUE_MONITOR_PASSWORD` values on the destination. With only `db` running, run `dst --profile app run --rm --no-deps migrate`. Then run `dst --profile app run --rm --no-deps SERVICE` once for each of `provision-api`, `provision-worker` and `provision-monitor`. Confirm migration and all three provisioners exit successfully before starting the API or workers. If you use custom roles, grants or revocations, do not use this shortcut: restore and verify your role and privilege policy separately before allowing connections.
 
+   `--no-acl` also skips the optional retention grants. Leave retention stopped. If you re-enable it after the rollback window, use a fresh `RETENTION_DB_PASSWORD` on the destination and follow the [provision and preview steps](event-retention.md#preview-enable-and-stop).
+
 3. Restore the receiver directory into the **empty destination** receiver volume, readable and writable by the image's `node` user (directory mode `0700`). With the receiver stopped, check `PRAGMA integrity_check` on the restored SQLite database and compare receipt IDs and effect counts with the source. Restore protected config and signing material through the normal secret mechanism. On a rehearsal, route **only** to controlled test receivers; a restored queue still contains its original URLs.
 
    ```sh
