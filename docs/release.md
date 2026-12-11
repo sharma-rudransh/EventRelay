@@ -1,5 +1,17 @@
 # Local demo and release checks
 
+## Independent operator walkthrough
+
+Start from a fresh checkout on a test installation. Use the prerequisites in [Run locally](../README.md#run-locally), a same-host dashboard proxy, and a receiver you control on a public IPv4 hostname with trusted HTTPS on port 443. You need to be able to change its GET and POST handlers. The one-command demo uses an internal receiver and does not exercise this path.
+
+1. **Install and sign in.** Follow the [HTTPS setup](self-hosted-https.md). Before starting the API and workers, configure the [endpoint wrapping key](endpoint-signing.md#operator-setup) and put the receiver's exact hostname in both `EVENTRELAY_RECEIVER_HOSTS` and `EVENTRELAY_DELIVERY_HOSTS`. Check `/ready` through the dashboard origin, bootstrap the owner, close signup and sign in again. Record cold setup time separately.
+2. **Connect your receiver.** In **Endpoints**, add an enabled `order.created` subscription. Follow [endpoint signing](endpoint-signing.md#owner-workflow) to install its key in your receiver, then [prove ownership and activate the URL](receiver-verification.md). The GET must return the issued proof; the signed activation POST must succeed without applying a business effect.
+3. **Confirm a real delivery.** In **Events → Send event**, publish `order.created` with `{}` as the data. Record the event ID and inspect its delivery attempt. Check both the publish response (`202`) and the receiver's `2xx`, then match the delivery ID with the receipt on **your receiver**. Record the time from publish to confirmation.
+4. **Observe automatic recovery.** Create a separate `demo.created` subscription and leave it on the controlled receiver. In **Failure Lab**, select that endpoint and run **Temporary failure**. Look for **Matched** and the recorded sequence `503 → 200` without pressing replay.
+5. **Replay a different dead letter.** Run **Permanent rejection** on that controlled endpoint. Inspect the new event's `410` in **Events**. As owner, choose **Replay delivery** and check for a new attempt on that delivery. The controlled receiver still rejects it: the new attempt is the evidence of replay.
+
+For the release record, note the revision, elapsed times, and the observed results for each step. If a step requires help, record the first unclear instruction and what you saw; mark the run assisted. Use synthetic events and leave keys, cookies and challenge proofs out of the record.
+
 ## Show a delivery failing and recovering
 
 Use the [local setup](../README.md#run-locally) and open the dashboard at <http://127.0.0.1:3000>. This demo runs on your computer and needs no hosted services.

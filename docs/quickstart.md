@@ -59,4 +59,4 @@ To run the sample as a listener, set `WEBHOOK_SIGNING_KEY` to a **test** 32-byte
 node examples/receiver.mjs tmp/inbox.sqlite
 ```
 
-It listens on `127.0.0.1:4100/webhooks` and keeps its inbox across restarts. The Compose demo still delivers to its built-in receiver; registering your own HTTPS URL is a later milestone.
+It listens on `127.0.0.1:4100/webhooks` and keeps its inbox across restarts. This POST-only listener demonstrates signature checking and deduplication. To route real deliveries to a receiver you control, follow the [self-hosted operator walkthrough](release.md#independent-operator-walkthrough), including the HTTPS ownership challenge and signed activation test.
