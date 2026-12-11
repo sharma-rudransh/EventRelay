@@ -1,5 +1,17 @@
 # Local demo and release checks
 
+## Independent operator walkthrough
+
+Start from a fresh checkout on a test installation. Use the prerequisites in [Run locally](../README.md#run-locally), a same-host dashboard proxy, and a receiver you control on a public IPv4 hostname with trusted HTTPS on port 443. You need to be able to change its GET and POST handlers. The one-command demo uses an internal receiver and does not exercise this path.
+
+1. **Install and sign in.** Follow the [HTTPS setup](self-hosted-https.md). Before starting the API and workers, configure the [endpoint wrapping key](endpoint-signing.md#operator-setup) and put the receiver's exact hostname in both `EVENTRELAY_RECEIVER_HOSTS` and `EVENTRELAY_DELIVERY_HOSTS`. Check `/ready` through the dashboard origin, bootstrap the owner, close signup and sign in again. Record cold setup time separately.
+2. **Connect your receiver.** Open the browser developer tools’ **Network** panel before adding the `order.created` subscription in **Endpoints**. Select the `POST /v1/organizations/{org}/endpoints` request with `type` set to `order.created` in its payload. Copy the full organization ID from that request’s URL and the new endpoint ID from the `id` field in its `201` response. Use those IDs in [endpoint signing](endpoint-signing.md#owner-workflow) to install the key in your receiver, then [prove ownership and activate the URL](receiver-verification.md). The GET must return the issued proof; the signed activation POST must succeed without applying a business effect.
+3. **Confirm a real delivery.** With **Network** open, publish a new `order.created` event with `{}` as the data in **Events → Send event**. Check that `POST /v1/organizations/{org}/events` returned `202` and record the accepted event ID. Once delivered, open **Inbox**, select **Delivered**, enter `order.created` under **Event type**, and choose **Search**. Open the matching delivery, confirm the event ID and the receiver’s `2xx` attempt, and match the full delivery ID to the receipt on **your receiver**. Record the time from publish to confirmation.
+4. **Observe automatic recovery.** Create a separate `demo.created` subscription and leave it on the controlled receiver. In **Failure Lab**, select that endpoint and run **Temporary failure**. Look for **Matched** and the recorded sequence `503 → 200` without pressing replay.
+5. **Replay a different dead letter.** Run **Permanent rejection** on that controlled endpoint. Inspect the new event's `410` in **Events**. As owner, choose **Replay delivery** and check for a new attempt on that delivery. The controlled receiver still rejects it: the new attempt is the evidence of replay.
+
+For the release record, note the revision, elapsed times, and the observed results for each step. If a step requires help, record the first unclear instruction and what you saw; mark the run assisted. Use synthetic events and leave keys, cookies and challenge proofs out of the record.
+
 ## Show a delivery failing and recovering
 
 Use the [local setup](../README.md#run-locally) and open the dashboard at <http://127.0.0.1:3000>. This demo runs on your computer and needs no hosted services.
