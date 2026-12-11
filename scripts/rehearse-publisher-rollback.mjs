@@ -200,6 +200,7 @@ try {
       "021_recent_attempts.sql",
       "022_worker_login.sql",
       "023_api_login.sql",
+      "024_retention_login.sql",
     ]);
     const fanout = async (db, id) =>
       (
@@ -234,9 +235,11 @@ try {
         destination_revision,
         stop_after_attempt,
         state_changed_at,
+        retention_lock,
         ...legacy
       } = migrated.find((d) => d.id === row.id);
       assert.ok(Date.parse(state_changed_at));
+      assert.equal(retention_lock, true);
       assert.equal(destination_revision, 1);
       assert.equal(stop_after_attempt, false);
       assert.deepEqual(legacy, row);

@@ -136,7 +136,19 @@ services:
     init: true
     restart: unless-stopped
     command: ["node", "packages/database/src/retention-cli.ts", "--schedule"]
-    environment: *db-env
+    environment:
+      <<: *db-env
+      PGUSER: eventrelay_retention
+      PGPASSWORD: ${RETENTION_DB_PASSWORD:-}
+    depends_on:
+      provision-retention: { condition: service_completed_successfully }
+  provision-retention:
+    <<: *app
+    profiles: [retention]
+    command: ["node", "packages/database/src/provision-retention-cli.ts"]
+    environment:
+      <<: *db-env
+      RETENTION_DB_PASSWORD: ${RETENTION_DB_PASSWORD:-}
     depends_on:
       migrate: { condition: service_completed_successfully }
   provision-monitor:
