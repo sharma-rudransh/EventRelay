@@ -1,0 +1,346 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import type { RequestListener } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { Pool } from "pg";
+import request from "supertest";
+import { expect, it, vi } from "vitest";
+import { createApp } from "../../apps/api/src/app.ts";
+import { createReceiver } from "../../apps/mock-receiver/src/app.ts";
+import { verifiedWorker } from "../../apps/worker/src/worker.ts";
+import {
+  deliveryHistory,
+  publishEvent,
+} from "../../packages/database/src/ingestion.ts";
+import { migrate } from "../../packages/database/src/migrate.ts";
+import { provisionMonitor } from "../../packages/database/src/provision-monitor.ts";
+import { localTLS } from "../fixtures/https-receiver.ts";
+import { withCluster } from "./postgres.ts";
+
+const origin = "http://127.0.0.1:3000";
+const type = "restore.order";
+const mutation = { "X-EventRelay-Request": "1" };
+const secret = () => randomBytes(32).toString("hex");
+const publish = (db: Pool, org: string, key: string) =>
+  publishEvent(db, org, key, type, {});
+const effectCount = (store: DatabaseSync) =>
+  store
+    .prepare("SELECT accepted FROM event_counts WHERE event_type=?")
+    .get(type)?.accepted;
+
+// Compare stored values including timestamps, ciphertext and publisher keys
+// without putting sensitive rows into assertion output.
+async function fingerprint(db: Pool) {
+  const result: Record<string, string> = {};
+  for (const table of [
+    "schema_migrations",
+    "organizations",
+    "memberships",
+    "endpoints",
+    "subscriptions",
+    "destination_revisions",
+    "receiver_proofs",
+    "endpoint_signing_keys",
+    "events",
+    "deliveries",
+    "delivery_attempts",
+    "delivery_replays",
+  ]) {
+    const { rows } = await db.query(
+      `SELECT md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text,'[]')) AS digest FROM ${table} t`,
+    );
+    result[table] = rows[0].digest;
+  }
+  return result;
+}
+
+async function capture(db: Pool, container: string, dir: string) {
+  await migrate(db);
+  using store = new DatabaseSync(join(dir, "source.sqlite"));
+  const authKey = secret(),
+    master = "restore:" + secret();
+  let proof = "",
+    fault: "none" | "reject" | "lose-ack" = "none";
+  let receiver: RequestListener;
+  const tls = await localTLS((req, res) => {
+    if (req.method === "GET") return res.end(proof);
+    if (fault === "reject") return res.writeHead(410).end();
+    if (fault === "lose-ack") {
+      // createReceiver commits the effect before calling end().
+      res.end = () => {
+        res.destroy();
+        return res;
+      };
+    }
+    receiver(req, res);
+  });
+  try {
+    vi.stubEnv("QUEUE_MONITOR_PASSWORD", secret());
+    await provisionMonitor(db);
+    vi.stubEnv("EVENTRELAY_RECEIVER_HOSTS", tls.host);
+    vi.stubEnv("EVENTRELAY_DELIVERY_HOSTS", tls.host);
+    vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", master);
+    const agent = request.agent(
+      createApp(db, origin, authKey, { allowSignup: true }),
+    );
+    const email = randomUUID() + "@example.test",
+      password = secret();
+    await agent
+      .post("/api/auth/sign-up/email")
+      .set("Origin", origin)
+      .send({ name: "Fixture", email, password })
+      .expect(200);
+    const post = (path: string, body: object) =>
+      agent.post(path).set(mutation).send(body);
+    const org: string = (
+      await post("/v1/organizations", { name: "Restore" }).expect(201)
+    ).body.id;
+    const base = `/v1/organizations/${org}`;
+    const endpoint: string = (
+      await post(base + "/endpoints", { type }).expect(201)
+    ).body.id;
+    const path = `${base}/endpoints/${endpoint}`;
+    const key: string = (
+      await post(path + "/signing-key", {
+        action: "issue",
+        expectedRevision: 0,
+      }).expect(201)
+    ).body.secret;
+    receiver = createReceiver(Buffer.from(key, "hex"), store);
+    const challenge = (
+      await post(path + "/verification", {
+        url: `https://${tls.host}/webhooks`,
+      }).expect(201)
+    ).body;
+    proof = challenge.proof;
+    const verify = `${path}/verification/${challenge.id}`;
+    await post(verify + "/check", {}).expect(200);
+    await post(verify + "/activate", {
+      destinationRevision: 1,
+      signingRevision: 1,
+    }).expect(200);
+    const poll = verifiedWorker(db, undefined, null);
+
+    const replay = await publish(db, org, "replay");
+    expect(replay.status).toBe(202);
+    fault = "reject";
+    expect(await poll()).toBe(true);
+    const lost = await publish(db, org, "lost");
+    expect(lost.status).toBe(202);
+    fault = "lose-ack";
+    expect(await poll()).toBe(true);
+    expect(effectCount(store)).toBe(1);
+
+    const {
+      rows: [rejected],
+    } = await db.query(
+      "SELECT id FROM deliveries WHERE event_id=$1 AND state='dead_letter'",
+      [replay.id],
+    );
+    await post(`${base}/deliveries/${rejected.id}/replay`, {
+      afterAttempt: 1,
+    }).expect(202);
+    await agent.patch(path).set(mutation).send({ enabled: false }).expect(204);
+    expect(
+      (await deliveryHistory(db, org, replay.id!))?.deliveries,
+    ).toMatchObject([
+      {
+        state: "pending",
+        attempts: [{ httpStatus: 410 }],
+        replays: [{ afterAttempt: 1 }],
+      },
+    ]);
+    const {
+      rows: [retry],
+    } = await db.query(
+      "SELECT id FROM deliveries WHERE event_id=$1 AND state='retry_wait'",
+      [lost.id],
+    );
+    expect(
+      store
+        .prepare("SELECT event_type FROM receipts WHERE delivery_id=?")
+        .get(retry.id),
+    ).toEqual({ event_type: type });
+
+    // No background publishers, workers or scheduler in either installation.
+    // Back up operator and receiver secrets independently of the database dump.
+    await writeFile(
+      join(dir, "operator.json"),
+      JSON.stringify({ authKey, master }),
+      { mode: 0o600 },
+    );
+    await writeFile(join(dir, "receiver.key"), key, { mode: 0o600 });
+    const dump = execFileSync(
+      "docker",
+      ["exec", container, "pg_dump", "-U", "postgres", "-Fc", "postgres"],
+      { timeout: 30_000 },
+    );
+    await writeFile(join(dir, "postgres.dump"), dump, { mode: 0o600 });
+    return {
+      org,
+      email,
+      password,
+      replay: replay.id!,
+      replayDelivery: rejected.id as string,
+      lost: lost.id!,
+      retry: retry.id as string,
+      before: await fingerprint(db),
+    };
+  } finally {
+    await tls.close();
+    vi.unstubAllEnvs();
+  }
+}
+
+async function recover(
+  db: Pool,
+  container: string,
+  dir: string,
+  source: Awaited<ReturnType<typeof capture>>,
+) {
+  execFileSync(
+    "docker",
+    [
+      "exec",
+      "-i",
+      container,
+      "pg_restore",
+      "--exit-on-error",
+      "--single-transaction",
+      "--no-acl",
+      "-U",
+      "postgres",
+      "-d",
+      "postgres",
+    ],
+    {
+      input: await readFile(join(dir, "postgres.dump")),
+      timeout: 30_000,
+    },
+  );
+  expect(await fingerprint(db)).toEqual(source.before);
+  expect(await migrate(db)).toEqual([]);
+  const operator = JSON.parse(
+    await readFile(join(dir, "operator.json"), "utf8"),
+  );
+  const key = Buffer.from(
+    await readFile(join(dir, "receiver.key"), "utf8"),
+    "hex",
+  );
+  await copyFile(
+    join(dir, "receiver-backup.sqlite"),
+    join(dir, "restored.sqlite"),
+  );
+  using store = new DatabaseSync(join(dir, "restored.sqlite"));
+  expect(store.prepare("PRAGMA integrity_check").all()).toEqual([
+    { integrity_check: "ok" },
+  ]);
+  const received: string[] = [];
+  const receiver = createReceiver(key, store);
+  const tls = await localTLS((req, res) => {
+    received.push(String(req.headers["x-eventrelay-delivery-id"]));
+    receiver(req, res);
+  });
+  try {
+    const { org } = source;
+    vi.stubEnv("QUEUE_MONITOR_PASSWORD", secret());
+    await provisionMonitor(db);
+    const grants =
+      await db.query(`SELECT has_table_privilege('eventrelay_queue_monitor','queue_due_metric','SELECT') AS metric,
+      has_table_privilege('eventrelay_queue_monitor','events','SELECT') AS tenant_data`);
+    expect(grants.rows).toEqual([{ metric: true, tenant_data: false }]);
+    expect(effectCount(store)).toBe(1);
+    expect(
+      store
+        .prepare("SELECT event_type FROM receipts WHERE delivery_id=?")
+        .get(source.retry),
+    ).toEqual({ event_type: type });
+    vi.stubEnv("EVENTRELAY_RECEIVER_HOSTS", tls.host);
+    vi.stubEnv("EVENTRELAY_DELIVERY_HOSTS", tls.host);
+    vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", "");
+    expect(await verifiedWorker(db, undefined, null)()).toBe(false);
+    expect(received).toEqual([]);
+    expect(await fingerprint(db)).toEqual(source.before);
+
+    vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", operator.master);
+    const agent = request.agent(createApp(db, origin, operator.authKey));
+    await agent
+      .post("/api/auth/sign-in/email")
+      .set("Origin", origin)
+      .send({ email: source.email, password: source.password })
+      .expect(200);
+    expect(await publish(db, org, "lost")).toEqual({
+      status: 200,
+      id: source.lost,
+    });
+    const paused = await publish(db, org, "after-restore");
+    expect(paused.status).toBe(202);
+    expect((await deliveryHistory(db, org, paused.id!))?.deliveries).toEqual(
+      [],
+    );
+
+    // Pausing prevents new fan-out; already queued work must still complete.
+    const poll = verifiedWorker(db, undefined, null);
+    for (let i = 0; i < 2; i++)
+      await expect.poll(poll, { timeout: 6000, interval: 100 }).toBe(true);
+    expect(
+      (await deliveryHistory(db, org, source.replay))?.deliveries,
+    ).toMatchObject([
+      {
+        state: "delivered",
+        replays: [{ afterAttempt: 1 }],
+        attempts: [
+          { httpStatus: 410 },
+          { httpStatus: 200, signingRevision: 1 },
+        ],
+      },
+    ]);
+    expect(
+      (await deliveryHistory(db, org, source.lost))?.deliveries,
+    ).toMatchObject([
+      {
+        id: source.retry,
+        state: "delivered",
+        attempts: [
+          { httpStatus: null },
+          { httpStatus: 200, signingRevision: 1 },
+        ],
+      },
+    ]);
+    expect(received.sort()).toEqual(
+      [source.retry, source.replayDelivery].sort(),
+    );
+    expect(
+      store
+        .prepare(
+          "SELECT delivery_id FROM receipts WHERE event_type=? ORDER BY delivery_id",
+        )
+        .all(type),
+    ).toEqual(received.map((delivery_id) => ({ delivery_id })));
+    expect(effectCount(store)).toBe(2); // Original effect plus the successful owner replay.
+  } finally {
+    await tls.close();
+    vi.unstubAllEnvs();
+  }
+}
+
+it("restores a signed delivery, a paused endpoint and a durable receipt across installations", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "eventrelay-installation-restore-"));
+  console.log(`Disposable restore drill directory: ${dir}`);
+  try {
+    const source = await withCluster((db, container) =>
+      capture(db, container, dir),
+    );
+    // Closed SQLite database with no writers; the destination starts with new storage.
+    await copyFile(
+      join(dir, "source.sqlite"),
+      join(dir, "receiver-backup.sqlite"),
+    );
+    await withCluster((db, container) => recover(db, container, dir, source));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 180_000);
