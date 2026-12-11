@@ -34,6 +34,7 @@ const env = {
   PGDATABASE: "eventrelay",
   PGPASSWORD: secret(),
   WORKER_DB_PASSWORD: secret(),
+  API_DB_PASSWORD: secret(),
   QUEUE_MONITOR_PASSWORD: secret(),
   BETTER_AUTH_SECRET: secret(),
   EVENTRELAY_ALLOW_SIGNUP: "true",
@@ -81,6 +82,12 @@ try {
   // fail provisioning instead of silently using the migrator's credentials.
   compose(["up", "--wait", "--wait-timeout", "120", "db"]);
   compose(["run", "--rm", "--no-deps", "migrate"]);
+  assert.throws(() =>
+    compose(["up", "--wait", "--wait-timeout", "60", "api"], true, {
+      API_DB_PASSWORD: "",
+    }),
+  );
+  assert.match(compose(["logs", "provision-api"], true), /Set API_DB_PASSWORD/);
   assert.throws(
     () =>
       compose(["run", "--rm", "--no-deps", "provision-worker"], true, {
@@ -112,6 +119,42 @@ try {
     "Core services must start without the monitor",
   );
   assert.ok(!core.includes("queue-monitor"));
+  compose([
+    "exec",
+    "-T",
+    "api",
+    "node",
+    "--input-type=module",
+    "-e",
+    `
+    import assert from 'node:assert/strict';
+    import {createPool} from './packages/database/src/pool.ts';
+    const db=createPool('api');
+    try {
+      assert.equal((await db.query('SELECT current_user')).rows[0].current_user,'eventrelay_api');
+      for (const sql of ['CREATE SCHEMA api_denied', 'CREATE ROLE api_denied',
+        'ALTER ROLE eventrelay_worker PASSWORD NULL', 'DELETE FROM delivery_attempts WHERE false']) {
+        await assert.rejects(db.query(sql), {code:'42501'});
+      }
+    } finally {await db.end()}
+  `,
+  ]);
+  assert.ok(
+    "attemptsLast15Minutes" in
+      JSON.parse(
+        compose(
+          [
+            "exec",
+            "-T",
+            "api",
+            "node",
+            "packages/database/src/queue-status-cli.ts",
+            "--details",
+          ],
+          true,
+        ),
+      ),
+  );
   compose([
     "exec",
     "-T",
