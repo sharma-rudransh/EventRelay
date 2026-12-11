@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readdir, readFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { Pool } from "pg";
@@ -15,26 +14,11 @@ import {
 import { migrate } from "../../packages/database/src/migrate.ts";
 import { provisionWorker } from "../../packages/database/src/provision-worker.ts";
 import { withCluster } from "../restore/postgres.ts";
+import { installBefore } from "./previous-schema.ts";
 
 it("upgrades queued work to the restricted login and retries a signed delivery", async () => {
   await withCluster(async (db) => {
-    // Install the previous schema before creating data. Use files from this
-    // checkout so the upgrade test also runs in CI's shallow clone.
-    const migrations = new URL(
-      "../../packages/database/migrations/",
-      import.meta.url,
-    );
-    await db.query(
-      `CREATE TABLE schema_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`,
-    );
-    for (const file of (await readdir(migrations))
-      .filter((f) => f.endsWith(".sql") && f < "022")
-      .sort()) {
-      await db.query(await readFile(new URL(file, migrations), "utf8"));
-      await db.query("INSERT INTO schema_migrations(filename) VALUES($1)", [
-        file,
-      ]);
-    }
+    await installBefore(db, "022");
     const org = randomUUID();
     await db.query(
       "INSERT INTO organizations(id,name) VALUES($1,'Worker upgrade')",

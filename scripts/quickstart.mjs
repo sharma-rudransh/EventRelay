@@ -38,6 +38,7 @@ const env = {
   PGUSER: "eventrelay",
   PGPASSWORD: secret(),
   WORKER_DB_PASSWORD: secret(),
+  API_DB_PASSWORD: secret(),
   BETTER_AUTH_SECRET: secret(),
   EVENTRELAY_ALLOW_SIGNUP: "true",
   WEBHOOK_SIGNING_KEY: secret(),
