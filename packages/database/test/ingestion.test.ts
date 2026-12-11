@@ -40,6 +40,7 @@ import {
 import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
 import { queueStatus } from "../src/queue-status.ts";
+import { queueDetails } from "../src/queue-details.ts";
 
 const schema = "ingestion_" + randomUUID().replaceAll("-", "");
 const admin = createPool();
@@ -320,6 +321,105 @@ it("reports age since work was due, including expired leases but not future retr
   await finishDelivery(db, (await claimDelivery(db))!, 200);
   await db.query("UPDATE deliveries SET available_at=now()-interval '1 day'");
   expect(await queueStatus(db)).toEqual({ oldestDueAgeMs: null });
+});
+
+it("shows the operator a scheduled 503 retry, a due retry and its recovery", async () => {
+  const cli = (...args: string[]) =>
+    promisify(execFile)(
+      process.execPath,
+      ["packages/database/src/queue-status-cli.ts", ...args],
+      { env: { ...process.env, PGOPTIONS: options }, timeout: 8000 },
+    );
+  expect(JSON.parse((await cli()).stdout)).toEqual({ oldestDueAgeMs: null });
+  const outcomes = { delivered: 0, failed: 0, abandoned: 0, unfinished: 0 };
+  const empty = {
+    asOf: expect.any(String),
+    oldestDueAgeMs: null,
+    retries: { due: 0, scheduled: 0 },
+    firstAttemptWait: { samples: 0, p95Ms: null },
+    attemptsLast15Minutes: outcomes,
+    endpointsWithFailures: [],
+  };
+  const report = async () => JSON.parse((await cli("--details")).stdout);
+  expect(await report()).toEqual(empty);
+  await subscribe();
+  const endpointId = (await db.query("SELECT id FROM endpoints")).rows[0].id;
+  await publish("operator-check");
+  let requests = 0;
+  const server = createServer((req, res) => {
+    if (++requests === 1) res.writeHead(503, { "Retry-After": "900" }).end();
+    else receiver(req, res);
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks`;
+    expect(await deliverOne(db, url, key)).toBe(true);
+    const failed = {
+      ...empty,
+      retries: { due: 0, scheduled: 1 },
+      firstAttemptWait: { samples: 1, p95Ms: expect.any(Number) },
+      attemptsLast15Minutes: { ...outcomes, failed: 1 },
+      endpointsWithFailures: [{ endpointId, failedAttempts: 1 }],
+    };
+    expect(await report()).toEqual(failed);
+    await db.query(
+      "UPDATE deliveries SET available_at=now() WHERE state='retry_wait'",
+    );
+    expect(await report()).toEqual({
+      ...failed,
+      oldestDueAgeMs: expect.any(Number),
+      retries: { due: 1, scheduled: 0 },
+    });
+    expect(await deliverOne(db, url, key)).toBe(true);
+    expect(await report()).toEqual({
+      ...failed,
+      retries: empty.retries,
+      attemptsLast15Minutes: { ...outcomes, failed: 1, delivered: 1 },
+    });
+    expect(requests).toBe(2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  await expect(
+    promisify(execFile)(
+      process.execPath,
+      ["packages/database/src/queue-status-cli.ts", "--details"],
+      {
+        env: { ...process.env, PGDATABASE: `absent_${schema}` },
+        timeout: 8000,
+      },
+    ),
+  ).rejects.toMatchObject({
+    code: 1,
+    stdout: "",
+    stderr: expect.stringMatching(/^Queue status unavailable\s*$/),
+  });
+}, 20000);
+
+it("limits the endpoint list without truncating the totals and excludes older attempts", async () => {
+  for (let i = 0; i < 12; i++) await subscribe();
+  await publish("many-endpoints");
+  // All twelve have one observed failure; age one attempt out of the window.
+  for (let i = 0; i < 12; i++)
+    await finishDelivery(db, (await claimDelivery(db))!, 410);
+  await db.query(`UPDATE delivery_attempts SET started_at=now()-interval '16 minutes'
+    WHERE delivery_id=(SELECT id FROM deliveries ORDER BY endpoint_id DESC LIMIT 1)`);
+  // The remaining eleven first attempts started exactly two seconds after publication.
+  await db.query("UPDATE events SET created_at=now()-interval '30 seconds'");
+  await db.query(`UPDATE delivery_attempts a SET started_at=e.created_at+interval '2 seconds'
+    FROM deliveries d JOIN events e ON e.id=d.event_id
+    WHERE a.delivery_id=d.id AND a.started_at >= now()-interval '15 minutes'`);
+  const details = await queueDetails(db);
+  expect(details.attemptsLast15Minutes.failed).toBe(11);
+  expect(details.firstAttemptWait).toEqual({ samples: 11, p95Ms: 2000 });
+  expect(details.endpointsWithFailures).toEqual(
+    (
+      await db.query(
+        'SELECT id AS "endpointId", 1 AS "failedAttempts" FROM endpoints ORDER BY id LIMIT 10',
+      )
+    ).rows,
+  );
 });
 
 it("pauses before claiming with mismatched keys and checks again after a receiver key change", async () => {

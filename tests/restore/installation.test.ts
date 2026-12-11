@@ -5,7 +5,7 @@ import type { RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Pool } from "pg";
+import { Pool } from "pg";
 import request from "supertest";
 import { expect, it, vi } from "vitest";
 import { createApp } from "../../apps/api/src/app.ts";
@@ -17,6 +17,8 @@ import {
 } from "../../packages/database/src/ingestion.ts";
 import { migrate } from "../../packages/database/src/migrate.ts";
 import { provisionMonitor } from "../../packages/database/src/provision-monitor.ts";
+import { queueDetails } from "../../packages/database/src/queue-details.ts";
+import { queueStatus } from "../../packages/database/src/queue-status.ts";
 import { localTLS } from "../fixtures/https-receiver.ts";
 import { withCluster } from "./postgres.ts";
 
@@ -252,6 +254,19 @@ async function recover(
       await db.query(`SELECT has_table_privilege('eventrelay_queue_monitor','queue_due_metric','SELECT') AS metric,
       has_table_privilege('eventrelay_queue_monitor','events','SELECT') AS tenant_data`);
     expect(grants.rows).toEqual([{ metric: true, tenant_data: false }]);
+    const monitor = new Pool({
+      ...db.options,
+      user: "eventrelay_queue_monitor",
+      password: process.env.QUEUE_MONITOR_PASSWORD,
+    });
+    try {
+      expect(await queueStatus(monitor)).toHaveProperty("oldestDueAgeMs");
+      await expect(queueDetails(monitor)).rejects.toMatchObject({
+        code: "42501",
+      });
+    } finally {
+      await monitor.end();
+    }
     expect(effectCount(store)).toBe(1);
     expect(
       store
