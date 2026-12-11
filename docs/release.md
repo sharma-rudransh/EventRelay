@@ -139,6 +139,23 @@ In this local burst test, delaying only the neighboring tenant increased the pro
 
 **Interpretation:** Queue wait is PostgreSQL event creation to attempt start; delivery latency is creation to recorded finish. Both include the time spent filling the burst before the workers start. Each p95 is the 23rd of 24 sorted observations for that tenant and case, not a pooled percentile. The extra wait for the probe tenant was mainly before its worker claimed the delivery. These results describe a preloaded burst, not continuous traffic, production throughput or a fairness guarantee. They do not by themselves justify changing the scheduler or worker defaults.
 
+### Worker fairness comparison
+
+Workers now consider the oldest 65 due deliveries they are authorized to claim: one more than an organization's 64-active-delivery limit. Within that group, each organization's first due delivery ranks ahead of its second, with each live lease counting as a turn already taken. Ties favor an organization with no live lease, then the one whose oldest lease started more recently, then the oldest due delivery. Workers lock only the delivery they claim. If the whole group is locked, a worker can still claim the next eligible, unlocked delivery. This shares capacity without reserving idle slots or changing lease duration, retries, or receiver permissions.
+
+**Result:** With three workers, adding 150 ms to the neighbor increased the probe tenant's mean per-burst queue p95 by **297 ms** under the old scheduler. Under the new scheduler the measured difference was **−56 ms**: no observable penalty in this run. The negative difference does not mean that a slower neighbor makes the probe faster. Healthy three-worker drain throughput changed from **177.9 to 177.2 deliveries/s** (−0.4%). This cleared the targets of halving the added wait and losing no more than 10% of healthy drain throughput.
+
+| Workers | Neighbor delay | Probe queue p95, old → new | Neighbor queue p95, old → new | Drain deliveries/s, old → new |
+| ------: | -------------: | -------------------------: | ----------------------------: | ----------------------------: |
+|       1 |           0 ms |             1,063 → 938 ms |                1,055 → 938 ms |                   76.7 → 86.4 |
+|       1 |         150 ms |           4,371 → 4,139 ms |              4,367 → 4,132 ms |                   10.2 → 10.8 |
+|       3 |           0 ms |             1,142 → 772 ms |                1,122 → 774 ms |                 177.9 → 177.2 |
+|       3 |         150 ms |             1,439 → 716 ms |              1,429 → 1,339 ms |                   30.2 → 31.8 |
+
+**Reproduce:** Run `node scripts/measure-tenant-latency.mjs` with the same Node 24.23 / PostgreSQL 18.7 setup described above. For the baseline, use the same instrumented runner against the claim implementation from `5a1fe10`. The comparison ran four invocations in old/new/new/old order. Each invocation ran the four conditions forward and backward. The table averages four nearest-rank p95s per policy and condition; throughput is total deliveries divided by total drain time, from starting the already-warmed worker loops until their final empty polls. Queue wait includes filling the burst; drain throughput excludes it. Absolute timings varied between bursts.
+
+**Progress under contention:** Both tenants drained in all 32 bursts: 1,536 deliveries, each with one signed request, one receipt and one recorded HTTP 200. A separate database integration test queued older jobs at a receiver returning repeated 503s, then a healthy tenant's job. It held three concurrent requests open: the healthy job received a slot and completed, the failing delivery recorded its second 503 and stayed retryable, and the remaining tenant could then use all three slots. These checks cover finite bursts, not a worst-case wait under continuous arrivals. An already-running request is never preempted; a lone worker still waits for it.
+
 ## Dashboard snapshot at growing event counts
 
 On December 3, 2026, we compared the full dashboard SQL from `be136d2` (migration 008) with the tenant-scoped ordered lookup (migration 009). We used PostgreSQL 18.7 in a disposable local Docker container. Two organizations owned 99% and 1% of events respectively, with one endpoint each. Every event had one successful delivery and one attempt. Batches of 128 event sequence numbers shared a timestamp to exercise the UUID tie-break.

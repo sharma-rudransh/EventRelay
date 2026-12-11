@@ -132,6 +132,8 @@ Each organization can register 16 subscriptions, accept 60 new events in a rolli
 
 Registration at capacity returns `409 subscription_limit`. A rate-limited publish returns `429 publish_rate_limited` with `Retry-After: 60`. A publish or owner replay that would exceed queue capacity returns `429 delivery_queue_full` with `Retry-After: 1`; retry with the same publish key after capacity frees up. These are admission limits, not dedicated worker slots or a latency guarantee.
 
+When several organizations have work ready, workers share claims among them, taking current delivery leases into account. One organization can still use every available worker when no other organization is ready. In-flight requests finish normally; a single busy worker cannot interrupt a slow request to serve another tenant. See the [worker fairness measurements](docs/release.md#worker-fairness-comparison).
+
 A busy admission returns `429 admission_busy` and `Retry-After: 1`. API-key publishes queue per organization in each API process; up to 16 more wait for at most a second without holding database connections. Dashboard sends, subscription changes and replay use organization-and-actor lanes. A competing database tenant lock returns backpressure immediately, including across API processes. Retry a publish with its original idempotency key. An API-key retry can return an already accepted event without acquiring the admission lock. A dashboard retry still checks ownership under the lock and may receive `429` before it can confirm the original event.
 
 ### Check delivery health

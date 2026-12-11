@@ -77,6 +77,7 @@ async function trial(api, concurrency, addedDelay, signal) {
         expected.set(event.id, org);
       }
     }
+    const drainStart = performance.now();
     const results = await Promise.allSettled(
       workers.map(async (poll) => {
         // No arrivals after the burst; a retry instead of a 200 fails the ledger check below.
@@ -87,6 +88,7 @@ async function trial(api, concurrency, addedDelay, signal) {
         throw new Error("Unexpected extra work");
       }),
     );
+    const drainSeconds = (performance.now() - drainStart) / 1000;
     for (const r of results) if (r.status === "rejected") throw r.reason;
     const { rows } = await api.query(
       `
@@ -130,6 +132,7 @@ async function trial(api, concurrency, addedDelay, signal) {
         workers: concurrency,
         neighborDelayMs: addedDelay,
         perTenant: pairs,
+        drainPerSecond: Number(((2 * pairs) / drainSeconds).toFixed(2)),
         probe: stats[0],
         neighbor: stats[1],
       }),

@@ -727,6 +727,99 @@ it("skips a locked delivery and claims other ready work", async () => {
   expect((await claimDelivery(db))?.event_id).toBe(first.id);
 });
 
+it("gives a ready neighbor a worker during repeated 503s and uses spare workers after the neighbor drains", async () => {
+  await subscribe();
+  await subscribe(other);
+  const original = await publish("first-failure");
+  const arrivals: string[] = [];
+  let hold: Promise<void> | undefined;
+  let healthy: string | undefined;
+  const server = createServer(async (req, res) => {
+    const event = String(req.headers["x-eventrelay-event-id"]);
+    arrivals.push(event);
+    await hold;
+    if (event === healthy) receiver(req, res);
+    else res.writeHead(503, { "retry-after": "900" }).end();
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks`;
+    const poll = () => deliverOne(db, url, key);
+    expect(await poll()).toBe(true);
+    expect(arrivals).toEqual([original.id]);
+    // Make this controlled retry due again ahead of the rest of the burst.
+    await db.query(
+      "UPDATE deliveries SET available_at=now() WHERE event_id=$1 AND state='retry_wait'",
+      [original.id],
+    );
+    for (let n = 0; n < 6; n++) await publish(`older-${n}`);
+    healthy = (await publish("neighbor", other)).id!;
+
+    async function wave() {
+      arrivals.length = 0;
+      const gate = Promise.withResolvers<void>();
+      hold = gate.promise;
+      const workers = Promise.allSettled([poll(), poll(), poll()]);
+      try {
+        await expect.poll(() => arrivals.length).toBe(3);
+        expect(new Set(arrivals).size).toBe(3);
+        return [...arrivals];
+      } finally {
+        gate.resolve();
+        expect(await workers).toEqual(
+          Array(3).fill({ status: "fulfilled", value: true }),
+        );
+      }
+    }
+    const mixed = await wave();
+    expect(mixed).toContain(healthy);
+    expect(mixed).toContain(original.id);
+    expect(
+      (await deliveryHistory(db, org, original.id!))?.deliveries,
+    ).toMatchObject([
+      {
+        state: "retry_wait",
+        attempts: [{ httpStatus: 503 }, { httpStatus: 503 }],
+      },
+    ]);
+    expect(
+      (await deliveryHistory(db, other, healthy))?.deliveries,
+    ).toMatchObject([{ state: "delivered", attempts: [{ httpStatus: 200 }] }]);
+    // No hard per-tenant cap or reserved idle slot when only one tenant is due.
+    expect(await wave()).not.toContain(healthy);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 15000);
+
+it("claims beyond a fully locked fairness window without stealing a locked lease", async () => {
+  await subscribe();
+  await subscribe(other);
+  // Seed a full 64+1 eligible prefix without relying on publisher rate limits.
+  await db.query(`WITH events_added AS (
+      INSERT INTO events(organization_id,type,data)
+      SELECT e.organization_id,'order.created','{}'::jsonb FROM endpoints e, generate_series(1,33)
+      RETURNING organization_id,id
+    ) INSERT INTO deliveries(organization_id,event_id,endpoint_id,destination_revision)
+      SELECT a.organization_id,a.id,e.id,e.current_revision FROM events_added a
+      JOIN endpoints e ON e.organization_id=a.organization_id`);
+  const holder = await db.connect();
+  try {
+    await holder.query("BEGIN");
+    const locked = await holder.query(
+      "SELECT id FROM deliveries ORDER BY available_at,id LIMIT 65 FOR UPDATE",
+    );
+    const claim = await claimDelivery(db);
+    expect(claim?.id).toEqual(expect.any(String));
+    expect(locked.rows.map((r) => r.id)).not.toContain(claim!.id);
+    expect(await claimDelivery(db)).toBeUndefined();
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
+});
+
 it("retries a lost response after its scheduled time and preserves the receiver's deduplication key", async () => {
   await subscribe();
   const event = await publish("lost-response");
