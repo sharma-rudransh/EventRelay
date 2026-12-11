@@ -3,6 +3,7 @@ import {
   admissionTransaction,
   fitsQueue,
   lockTenant,
+  tenantLimits,
   transaction,
 } from "./admission.ts";
 
@@ -38,29 +39,56 @@ export async function claimDelivery(
   db: Pick<Pool, "query">,
   worker?: { verifiedOnly: boolean; hosts: string[]; masterIds: string[] },
 ) {
+  const due = `d.state IN ('pending','processing','retry_wait') AND d.available_at <= now()`;
+  const eligible = worker
+    ? `AND (d.stop_after_attempt OR d.retry_until<=clock_timestamp() OR EXISTS (
+         SELECT 1 FROM destination_revisions r LEFT JOIN endpoint_signing_keys k
+           ON (k.organization_id,k.endpoint_id)=(r.organization_id,r.endpoint_id)
+         WHERE (r.organization_id,r.endpoint_id,r.revision)=(d.organization_id,d.endpoint_id,d.destination_revision)
+           AND ((r.verified_challenge IS NULL AND NOT $4::boolean) OR
+             (r.verified_challenge IS NOT NULL AND split_part(r.url,'/',3)=ANY($2::text[])
+               AND (k.master_id IS NULL OR k.master_id=ANY($3::text[]))))))`
+    : "";
+  const claimFields = `d.id, d.attempt_count AS previous_number, d.retry_until <= clock_timestamp() AS expired`;
+  // One tenant's entire admitted backlog cannot hide its next neighbor.
+  const windowSize = tenantLimits.activeDeliveries + 1;
+  // Stripe each tenant's due rows by position, offset by slots it already
+  // holds. Concurrent claimers skip past one another in this shared order.
+  // A newer oldest lease wins a tie so a slow in-flight send yields capacity.
   const result = await db.query<
     Claim & {
       state: "processing" | "dead_letter" | "canceled";
       lease_remaining_ms: number;
       verified_destination: boolean;
     }
-  >(
-    `WITH candidate AS (
-       SELECT id, attempt_count AS previous_number,
-         retry_until <= clock_timestamp() AS expired
-       FROM deliveries WHERE state IN ('pending','processing','retry_wait') AND available_at <= now()
-       ${
-         worker
-           ? `AND (stop_after_attempt OR retry_until<=clock_timestamp() OR EXISTS (
-              SELECT 1 FROM destination_revisions r LEFT JOIN endpoint_signing_keys k
-                ON (k.organization_id,k.endpoint_id)=(r.organization_id,r.endpoint_id)
-              WHERE (r.organization_id,r.endpoint_id,r.revision)=(deliveries.organization_id,deliveries.endpoint_id,deliveries.destination_revision)
-              AND ((r.verified_challenge IS NULL AND NOT $4::boolean) OR
-                (r.verified_challenge IS NOT NULL AND split_part(r.url,'/',3)=ANY($2::text[])
-                 AND (k.master_id IS NULL OR k.master_id=ANY($3::text[]))))))`
-           : ""
-       }
-       ORDER BY available_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+  >({
+    name: worker ? "claim_fair_worker_v1" : "claim_fair_v1",
+    text: `WITH head AS MATERIALIZED (
+       SELECT d.id,d.organization_id,d.available_at FROM deliveries d
+       WHERE ${due} ${eligible}
+       ORDER BY d.available_at,d.id LIMIT ${windowSize}
+     ), leases AS (
+       SELECT org.organization_id, count(l.id) AS live, min(l.available_at) AS oldest_lease
+       FROM (SELECT DISTINCT organization_id FROM head) org LEFT JOIN deliveries l
+         ON l.organization_id=org.organization_id AND l.state='processing' AND l.available_at>now()
+       GROUP BY org.organization_id
+     ), ranked AS (
+       SELECT h.*, oldest_lease, live + row_number() OVER
+         (PARTITION BY h.organization_id ORDER BY h.available_at,h.id) AS turn
+       FROM head h JOIN leases USING (organization_id)
+     ), preferred AS (
+       SELECT ${claimFields} FROM ranked r JOIN deliveries d ON d.id=r.id
+       WHERE ${due}
+       ORDER BY r.turn,r.oldest_lease DESC NULLS FIRST,r.available_at,r.id
+       LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+     ), overflow AS (
+       -- If the entire window was locked, retain the old skip-locked behavior
+       -- for available work beyond it. Never lock the whole lookahead window.
+       SELECT ${claimFields} FROM deliveries d WHERE NOT EXISTS (SELECT FROM preferred)
+         AND (SELECT count(*) FROM head)=${windowSize} AND ${due} ${eligible}
+       ORDER BY d.available_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+     ), candidate AS (
+       SELECT * FROM preferred UNION ALL SELECT * FROM overflow
      ), claimed AS (
        UPDATE deliveries d
         SET state = CASE WHEN d.stop_after_attempt THEN 'canceled' WHEN c.expired THEN 'dead_letter' ELSE 'processing' END,
@@ -84,10 +112,10 @@ export async function claimDelivery(
            ep.url, ep.verified_challenge IS NOT NULL AS verified_destination, e.type, e.data, e.lab_scenario
          FROM claimed c JOIN events e ON e.id = c.event_id JOIN destination_revisions ep
          ON (ep.organization_id,ep.endpoint_id,ep.revision)=(c.organization_id,c.endpoint_id,c.destination_revision)`,
-    worker
+    values: worker
       ? [deliveryLeaseMs, worker.hosts, worker.masterIds, worker.verifiedOnly]
       : [deliveryLeaseMs],
-  );
+  });
   const row = result.rows.at(0);
   // null means we retired expired work; undefined means no work was due.
   return row && row.state !== "processing" ? null : row;
