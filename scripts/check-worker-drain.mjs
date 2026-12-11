@@ -2,7 +2,7 @@
 // its production semantics even when the development host is Windows.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,6 +18,9 @@ assert.ok(graceMs > 0 && graceMs <= 60000);
 const schema = "worker_drain_" + randomUUID().replaceAll("-", "");
 process.env.PGOPTIONS = `-c search_path=${schema} -c statement_timeout=5s`;
 const db = createPool();
+// This isolated schema fixture uses the migrator to seed/lock its own tables.
+// Its synthetic receiver and child worker do not use the installation's key.
+process.env.WEBHOOK_SIGNING_KEY = randomBytes(32).toString("hex");
 const org = randomUUID();
 let sends = 0;
 const receiver = createServer((req, res) => {

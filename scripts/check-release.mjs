@@ -33,6 +33,7 @@ const env = {
   PGUSER: "eventrelay",
   PGDATABASE: "eventrelay",
   PGPASSWORD: secret(),
+  WORKER_DB_PASSWORD: secret(),
   QUEUE_MONITOR_PASSWORD: secret(),
   BETTER_AUTH_SECRET: secret(),
   EVENTRELAY_ALLOW_SIGNUP: "true",
@@ -76,6 +77,17 @@ try {
   // Finish core startup before Compose can cancel a pending dependency wait
   // because the optional monitor failed to provision.
   const missingMonitorSecret = { QUEUE_MONITOR_PASSWORD: "" };
+  // A database-only install still starts, but a missing worker secret must
+  // fail provisioning instead of silently using the migrator's credentials.
+  compose(["up", "--wait", "--wait-timeout", "120", "db"]);
+  compose(["run", "--rm", "--no-deps", "migrate"]);
+  assert.throws(
+    () =>
+      compose(["run", "--rm", "--no-deps", "provision-worker"], true, {
+        WORKER_DB_PASSWORD: "",
+      }),
+    /Set WORKER_DB_PASSWORD/,
+  );
   compose(
     ["up", "--wait", "--wait-timeout", "120", "api", "worker"],
     false,
@@ -100,6 +112,24 @@ try {
     "Core services must start without the monitor",
   );
   assert.ok(!core.includes("queue-monitor"));
+  compose([
+    "exec",
+    "-T",
+    "worker",
+    "node",
+    "--input-type=module",
+    "-e",
+    `
+    import assert from 'node:assert/strict';
+    import {createPool} from './packages/database/src/pool.ts';
+    const db=createPool('worker');
+    try {
+      assert.equal((await db.query('SELECT current_user')).rows[0].current_user,'eventrelay_worker');
+      await assert.rejects(db.query('SELECT id FROM public.session LIMIT 0'), {code:'42501'});
+      await assert.rejects(db.query('CREATE TABLE public.worker_ddl_check(id integer)'), {code:'42501'});
+    } finally {await db.end()}
+  `,
+  ]);
   const readyBy = Date.now() + 30000;
   while (!(await fetch(env.BETTER_AUTH_URL + "/ready").catch(() => null))?.ok) {
     assert.ok(
@@ -251,7 +281,7 @@ try {
     "--no-deps",
     "-v",
     `${drainFixture}:/app/scripts/check-worker-drain.mjs:ro`,
-    "worker",
+    "migrate",
     "node",
     "scripts/check-worker-drain.mjs",
     workerGrace,

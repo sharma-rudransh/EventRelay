@@ -198,6 +198,7 @@ try {
       "019_key_requests.sql",
       "020_event_retention.sql",
       "021_recent_attempts.sql",
+      "022_worker_login.sql",
     ]);
     const fanout = async (db, id) =>
       (
