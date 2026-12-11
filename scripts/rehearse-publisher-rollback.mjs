@@ -196,6 +196,7 @@ try {
       "017_membership_audit.sql",
       "018_membership_version.sql",
       "019_key_requests.sql",
+      "020_event_retention.sql",
     ]);
     const fanout = async (db, id) =>
       (
@@ -204,6 +205,14 @@ try {
           [id],
         )
       ).rows.map((row) => row.endpoint_id);
+    assert.equal(
+      (
+        await source.query(
+          "SELECT count(*)::int AS due FROM events WHERE retention_check_at < now() + interval '719 hours'",
+        )
+      ).rows[0].due,
+      0,
+    );
     const expected = await fanout(source, queued.id);
     assert.deepEqual(expected, [active, third.id].sort());
     assert.deepEqual(
@@ -218,8 +227,13 @@ try {
       .filter((row) => before.deliveries.some((d) => d.row.id === row.id));
     assert.equal(migrated.length, before.deliveries.length);
     for (const { row } of before.deliveries) {
-      const { destination_revision, stop_after_attempt, ...legacy } =
-        migrated.find((d) => d.id === row.id);
+      const {
+        destination_revision,
+        stop_after_attempt,
+        state_changed_at,
+        ...legacy
+      } = migrated.find((d) => d.id === row.id);
+      assert.ok(Date.parse(state_changed_at));
       assert.equal(destination_revision, 1);
       assert.equal(stop_after_attempt, false);
       assert.deepEqual(legacy, row);
@@ -309,6 +323,48 @@ try {
     );
     console.log(
       "Paused 011 restore still claimed a canceled ID; post-retirement 012 restore preserved every canceled ID in terminal state, its receipt, and the remaining active route.",
+    );
+
+    // A publish after retired.dump exists only on the source. Hold retention
+    // through rollback, even if the delivery has already aged past 30 days.
+    const { claimDelivery, finishDelivery } =
+      await import("../packages/database/src/deliveries.ts");
+    const { retentionBatch } =
+      await import("../packages/database/src/retention.ts");
+    const key = "after-rollback-snapshot";
+    const later = await next.publishEvent(source, org, key, type, body);
+    assert.equal(later.status, 202);
+    for (let job; (job = await claimDelivery(source));)
+      assert.ok(await finishDelivery(source, job, 200));
+    const evidence = (db) =>
+      db.query(
+        `SELECT e.id, d.id AS delivery, a.http_status FROM events e
+       JOIN deliveries d ON d.event_id=e.id JOIN delivery_attempts a ON a.delivery_id=d.id
+       WHERE e.organization_id=$1 AND e.idempotency_key=$2`,
+        [org, key],
+      );
+    const sent = await evidence(source);
+    assert.equal(sent.rowCount, 1);
+    assert.equal(sent.rows[0].id, later.id);
+    assert.equal(sent.rows[0].http_status, 200);
+    assert.equal((await evidence(preserved)).rowCount, 0);
+    await source.query(
+      "UPDATE events SET created_at=now()-interval '31 days', retention_check_at=now() WHERE id=$1",
+      [later.id],
+    );
+    await source.query(
+      "UPDATE deliveries SET state_changed_at=now()-interval '31 days' WHERE event_id=$1",
+      [later.id],
+    );
+    assert.equal((await retentionBatch(source, "preview")).eligible, 1);
+    assert.deepEqual((await evidence(source)).rows, sent.rows);
+    // Close the window. Once cleanup runs, an empty comparison no longer
+    // proves that no work occurred between the snapshot and the rollback.
+    assert.equal((await retentionBatch(source, "apply")).deleted, 1);
+    assert.equal((await evidence(source)).rowCount, 0);
+    assert.equal((await evidence(preserved)).rowCount, 0);
+    console.log(
+      "Holding retention preserved the post-snapshot publish key, delivery ID and recorded 200 for reconciliation. After cleanup neither database contained that evidence.",
     );
   } else {
     const before = await snapshot(source);

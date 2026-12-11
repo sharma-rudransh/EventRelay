@@ -15,11 +15,13 @@ Use synthetic payloads for a shared screen or recording. Members can inspect the
 
 In **Endpoints**, an owner can use **Manage** to subscribe the same receiver to another event type. **Pause** stops new matches but lets queued deliveries and retries finish. **Retire this endpoint** is permanent: it cancels pending deliveries and scheduled retries and disables replay. A request already in flight can still reach the receiver.
 
-The retirement receipt lists the deliveries canceled and those in flight **at the instant of retirement**. Open a delivery's event to inspect its latest attempt. Organization members can recover the same receipt after refresh under **Endpoints → View retired endpoints**. Completed deliveries stay in event history.
+The retirement receipt lists the deliveries canceled and those in flight **at the instant of retirement**. Open a retained event to inspect its latest attempt. Organization members can recover the same receipt after refresh under **Endpoints → View retired endpoints**. [Optional retention](event-retention.md) can expire event history without changing the receipt.
 
 Each organization can keep up to 64 endpoint records in total, including paused and retired endpoints. The separate 16-subscription limit still applies to non-retired endpoints. At 64 records, creating another endpoint returns `409 endpoint_inventory_limit`. Retirement still works, but does not free an inventory slot or erase a receipt.
 
 ## Upgrade and roll back migration 012
+
+If the source supports retention, [protect the rollback window](event-retention.md#preview-enable-and-stop): stop every cleanup process before taking the rollback snapshot and leave cleanup stopped until you no longer need to roll back to it. Stopping cleanup only at restore time is too late.
 
 For deployments with verified HTTPS delivery (migration 016), stop the API and all workers before changing versions. Do not run an older worker against activated revisions: it will treat their URLs as blocked. Keep workers stopped on restore until destination revisions, tenant subscriptions, retirements, current signing keys, pending jobs and receiver receipts are reconciled with the stopped source. A backup may restore authority that was subsequently revoked. Keep the versioned wrapping keys separately. The historical drill below verifies legacy migration and retirement behavior, not a full external receiver disaster-recovery exercise.
 
@@ -31,7 +33,7 @@ Run `node scripts/rehearse-publisher-rollback.mjs --endpoints` to rehearse with 
 
 **After writes resume:** stop the API and workers again and retain the current database. Do not start schema-011 workers against the old snapshot if any endpoint was retired after the backup or you cannot establish whether one was retired. Pausing that endpoint is insufficient: the old worker can claim its previously queued deliveries, including scheduled retries once they become due. The rehearsal demonstrates this by claiming a delivery listed as canceled in the newer receipt, without sending HTTP.
 
-Recover instead with a schema-012-compatible application and a database containing the retirements. Before restarting workers, compare the retired endpoints and their receipts with the stopped source. Verify that every canceled ID exists in terminal `canceled` state, that no retired endpoint has pending or retrying work, and that any remaining processing rows on retired endpoints have `stop_after_attempt` set. Reconcile in-flight attempts against receiver records, plus any events and effects newer than the recovery point. If the records are missing or disagree, keep workers stopped. The rehearsal restores a post-retirement backup and checks both the receipt and the surviving route.
+Recover instead with a schema-012-compatible application and a database containing the retirements. Keep retention stopped on both sides. Compare the retired endpoints and their receipts with the stopped source. Verify that every retained canceled ID exists in terminal `canceled` state, no retired endpoint has pending or retrying work, and any remaining processing rows on retired endpoints have `stop_after_attempt` set. Reconcile in-flight attempts against receiver records, plus all events and effects newer than the recovery point. A retirement receipt alone cannot establish what happened after the snapshot. If records are missing or disagree and you cannot account for them, keep publishing and workers stopped.
 
 ## Rehearse a publisher rollback across migration 007
 
