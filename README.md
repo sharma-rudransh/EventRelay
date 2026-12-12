@@ -6,6 +6,8 @@ EventRelay is a webhook delivery platform in development. Its API accepts tenant
 
 **Self-hosted HTTPS:** To serve the dashboard and API behind a same-host TLS proxy, follow the [HTTPS installation and delivery check](docs/self-hosted-https.md). The API and PostgreSQL host ports stay on loopback.
 
+See the [delivery architecture](docs/architecture.md) for the path from publish to receipt, what survives a restart and where duplicate effects must be prevented.
+
 ## Run locally
 
 Use Node.js 24.20 or later in the 24.x line and its bundled npm. From the repository root, install the locked dependencies:
@@ -27,6 +29,8 @@ The worker connects as `eventrelay_worker`. It can read queued event data and si
 **Upgrading to migration 023 or rotating the API password:** Block new writes, then drain and stop every API instance. For an upgrade, stop workers and retention before migration. Set `API_DB_PASSWORD` to an independent random 64-character hex secret, then use the core startup command below. It runs `provision-api` before starting the API; an empty password fails provisioning. Before reopening writes, sign in, check an existing workspace and run the [detailed queue report](#check-delivery-health). Resume retention if previously enabled.
 
 **Upgrading or rotating the worker password:** Block new writes, review pending retry deadlines, and stop all workers, including replicas. Drain time and migration time count against retry deadlines. Set `WORKER_DB_PASSWORD` to an independent 64-character hex secret in the installation environment, then use the core startup command below. Migration 022 preserves delivery IDs and history. The worker depends on successful provisioning; a missing password does not fall back to `PGPASSWORD`. After restart, check an actual delivery attempt and its receiver response. Have the owner review and replay eligible dead letters if deadlines expired during maintenance.
+
+**Rolling back the worker on the same cluster:** Before switching to a worker that uses the installation login, [retire its restricted login and check for open sessions](docs/release.md#roll-back-the-worker-login-on-a-retained-cluster). Normal startup will not reactivate a disabled login.
 
 The provisioners check the recorded cluster, database and role identity before rotating an existing password. If setup rejects an unrelated login or unexpected privileges, keep the affected service stopped and have the administrator review the conflict. Do not drop a pre-existing role to make setup pass. Password changes do not close existing sessions. If rolling the API back to a version using the installation login on the same cluster, have the administrator verify the registered API role, disable it (`NOLOGIN PASSWORD NULL`) and close its existing sessions. On re-upgrade, verify the same identity, enable `LOGIN` with the password still cleared, and run `provision-api` with a fresh secret before starting the API.
 
