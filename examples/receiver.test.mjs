@@ -43,6 +43,14 @@ test("receiver accepts worker signatures once and rejects tampered or stale deli
       }),
       401,
     );
+    const control = "receiver-activation",
+      type = "eventrelay.activation.test";
+    const activation = Buffer.from(JSON.stringify({ control, type, data: {} }));
+    assert.equal(await post(headers, activation), 401);
+    assert.equal(
+      await post(signedHeaders(key, delivery, event, activation), activation),
+      204,
+    );
     assert.equal(db.prepare("SELECT count(*) AS n FROM inbox").get().n, 0);
     assert.equal(await post(headers), 200);
     assert.equal(await post(headers), 200);
@@ -52,6 +60,16 @@ test("receiver accepts worker signatures once and rejects tampered or stale deli
         .all()
         .map((row) => ({ ...row })),
       [{ delivery_id: delivery, event_id: event, event_type: "order.created" }],
+    );
+    const ordinary = Buffer.from(JSON.stringify({ type, data: { control } }));
+    assert.equal(
+      await post(signedHeaders(key, randomUUID(), event, ordinary), ordinary),
+      200,
+    );
+    assert.equal(
+      db.prepare("SELECT count(*) AS n FROM inbox WHERE event_type=?").get(type)
+        .n,
+      1,
     );
   } finally {
     await new Promise((resolve) => server.close(resolve));

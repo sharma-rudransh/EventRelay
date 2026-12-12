@@ -1,6 +1,7 @@
 import express, { type ErrorRequestHandler } from "express";
 import { z } from "zod";
 import { verifySignature } from "../../../packages/webhooks/signatures.ts";
+import { envelopeBytes } from "../../../packages/webhooks/envelope.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { receiverReceipts } from "./receipts.ts";
 
@@ -32,7 +33,11 @@ export function createReceiver(key: Buffer, db: DatabaseSync) {
       }
       next();
     },
-    express.raw({ type: "application/json", limit: "64kb", inflate: false }),
+    express.raw({
+      type: "application/json",
+      limit: envelopeBytes,
+      inflate: false,
+    }),
     (req, res) => {
       if (
         !Buffer.isBuffer(req.body) ||

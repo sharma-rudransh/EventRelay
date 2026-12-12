@@ -122,11 +122,25 @@ async function capture(db: Pool, container: string, dir: string) {
     );
     const email = randomUUID() + "@example.test",
       password = secret();
-    await agent
+    const signup = await agent
       .post("/api/auth/sign-up/email")
       .set("Origin", origin)
       .send({ name: "Fixture", email, password })
       .expect(200);
+    const other = await request(createApp(api, origin, authKey))
+      .post("/api/auth/sign-in/email")
+      .set("Origin", origin)
+      .send({ email, password })
+      .expect(200);
+    const cookies = [signup, other].map((response) =>
+      response
+        .get("Set-Cookie")!
+        .map((c) => c.split(";")[0])
+        .join("; "),
+    );
+    await db.query(
+      `INSERT INTO verification(id,identifier,value,"expiresAt") VALUES ('test','restore','pending',now()+interval '1 hour')`,
+    );
     const post = (path: string, body: object) =>
       agent.post(path).set(mutation).send(body);
     const org: string = (
@@ -213,7 +227,14 @@ async function capture(db: Pool, container: string, dir: string) {
       { timeout: 30_000 },
     );
     await writeFile(join(dir, "postgres.dump"), dump, { mode: 0o600 });
+    await agent
+      .post("/api/auth/sign-out")
+      .set("Origin", origin)
+      .send({})
+      .expect(200);
+    await agent.get("/v1/organizations").expect(401);
     return {
+      cookies,
       org,
       email,
       password,
@@ -259,6 +280,34 @@ async function recover(
   );
   expect(await fingerprint(db)).toEqual(source.before);
   expect(await migrate(db)).toEqual([]);
+  expect((await db.query("SELECT 1 FROM session")).rowCount).toBe(2);
+  const clear = await readFile(
+    new URL("../../scripts/invalidate-restored-sessions.sql", import.meta.url),
+  );
+  execFileSync(
+    "docker",
+    [
+      "exec",
+      "-i",
+      container,
+      "psql",
+      "-X",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-U",
+      "postgres",
+      "-d",
+      "postgres",
+    ],
+    { input: clear, timeout: 30000 },
+  );
+  expect(
+    (
+      await db.query(
+        "SELECT 1 FROM verification UNION ALL SELECT 1 FROM session",
+      )
+    ).rowCount,
+  ).toBe(0);
   const operator = JSON.parse(
     await readFile(join(dir, "operator.json"), "utf8"),
   );
@@ -332,7 +381,13 @@ async function recover(
     expect(await fingerprint(db)).toEqual(source.before);
 
     vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", operator.master);
-    const agent = request.agent(createApp(api, origin, operator.authKey));
+    const app = createApp(api, origin, operator.authKey);
+    for (const cookie of source.cookies)
+      await request(app)
+        .get("/v1/organizations")
+        .set("Cookie", cookie)
+        .expect(401);
+    const agent = request.agent(app);
     await agent
       .post("/api/auth/sign-in/email")
       .set("Origin", origin)

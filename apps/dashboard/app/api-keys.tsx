@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { KeyRound } from "lucide-react";
-import { api, ApiError, message } from "./client";
+import { api, ApiError, inventory, message, ownerAction } from "./client";
 
 type Scope = "events:read" | "events:publish";
 type KeyMetadata = {
@@ -18,9 +18,11 @@ type Issuance = { id: string; token?: string };
 export function ApiKeys({
   root,
   accountId,
+  resetSession,
 }: {
   root: string;
   accountId: string | null;
+  resetSession: () => Promise<void>;
 }) {
   const path = `${root}/keys`;
   // Only the request is kept across navigation/reload in this tab, never its response.
@@ -34,16 +36,26 @@ export function ApiKeys({
   });
   const [rows, setRows] = useState<KeyMetadata[] | null>(null);
   const [revision, setRevision] = useState(0);
+  const [after, setAfter] = useState("");
+  const [next, setNext] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   // Kept only while this tab of this workspace is mounted.
   const [issued, setIssued] = useState<Issuance | null>(null);
   const mounted = useRef(false);
+  const reveal = useRef(0);
   useEffect(() => {
     mounted.current = true;
+    function conceal() {
+      if (!document.hidden) return;
+      reveal.current++;
+      setIssued((value) => value && { id: value.id });
+    }
+    document.addEventListener("visibilitychange", conceal);
     return () => {
       mounted.current = false;
+      document.removeEventListener("visibilitychange", conceal);
     };
   }, []);
   function dismiss() {
@@ -57,20 +69,23 @@ export function ApiKeys({
     const ctrl = new AbortController();
     setRows(null);
     setLoadError(false);
-    api<KeyMetadata[]>(
+    setNext(null);
+    inventory<KeyMetadata>(
       path,
-      "GET",
-      undefined,
+      after,
       AbortSignal.any([ctrl.signal, AbortSignal.timeout(8000)]),
     )
-      .then((keys) => {
-        if (!ctrl.signal.aborted) setRows(keys);
+      .then(({ list, next }) => {
+        if (!ctrl.signal.aborted) {
+          setRows(list);
+          setNext(next);
+        }
       })
       .catch(() => {
         if (!ctrl.signal.aborted) setLoadError(true);
       });
     return () => ctrl.abort();
-  }, [path, revision]);
+  }, [path, revision, after]);
   const refresh = () => setRevision((value) => value + 1);
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -98,6 +113,7 @@ export function ApiKeys({
         return;
       }
       setPending(attempt);
+      const generation = reveal.current;
       const result = await api<Issuance>(
         `${root}/key-requests/${attempt.requestId}`,
         "PUT",
@@ -105,9 +121,38 @@ export function ApiKeys({
         undefined,
         { expectedUser: accountId },
       );
-      setIssued(result);
+      // A delayed issuance can arrive before the next dashboard poll. Check
+      // that the same account still owns this workspace before revealing it.
+      if (
+        result.token &&
+        mounted.current &&
+        generation === reveal.current &&
+        !document.hidden
+      )
+        await api(path, "GET", undefined, undefined, {
+          expectedUser: accountId,
+        });
+      if (mounted.current)
+        setIssued(
+          generation === reveal.current && !document.hidden
+            ? result
+            : { id: result.id },
+        );
+      setAfter("");
       refresh();
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.code === "active_key_limit" || error.code === "key_rate_limited")
+      ) {
+        dismiss();
+        setActionError(
+          error.status === 429
+            ? "Key creation is rate limited. Try again in a minute."
+            : "Active key limit reached. Revoke an unused key first.",
+        );
+        return;
+      }
       if (
         error instanceof ApiError &&
         error.status === 400 &&
@@ -121,11 +166,11 @@ export function ApiKeys({
       }
       if (
         error instanceof ApiError &&
-        error.code === "session_account_mismatch"
+        (error.code === "session_account_mismatch" ||
+          error.status === 401 ||
+          error.status === 404)
       ) {
-        setActionError(
-          "The signed-in account changed. Return to the original account and reload this tab to retry.",
-        );
+        if (mounted.current) await resetSession();
         return;
       }
       setActionError(
@@ -141,9 +186,17 @@ export function ApiKeys({
     setBusy(true);
     setActionError("");
     try {
-      await api(`${path}/${id}`, "DELETE");
+      await ownerAction(accountId)(`${path}/${id}`, "DELETE");
       if (issued?.id === id) dismiss();
     } catch (error) {
+      if (
+        mounted.current &&
+        error instanceof ApiError &&
+        error.code === "session_account_mismatch"
+      ) {
+        await resetSession();
+        return;
+      }
       setActionError(`Could not confirm revocation: ${message(error)}.`);
     } finally {
       refresh();
@@ -272,6 +325,16 @@ export function ApiKeys({
               )}
             </div>
           ))
+        )}
+        {after && (
+          <button disabled={busy} onClick={() => setAfter("")}>
+            Newest keys
+          </button>
+        )}
+        {next && (
+          <button disabled={busy} onClick={() => setAfter(next)}>
+            Older keys
+          </button>
         )}
       </section>
     </div>

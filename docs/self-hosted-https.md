@@ -22,15 +22,20 @@ The API serves the dashboard files, `/api/auth/*`, and `/v1/*`. Forward the whol
        ssl_certificate_key /path/to/private-key.pem;
        if ($host != relay.example.org) { return 404; }
 
+       client_max_body_size 64k;
+       proxy_set_header Host relay.example.org;
+       proxy_set_header X-Forwarded-Proto https;
+       proxy_set_header Forwarded "";
+       proxy_set_header X-Forwarded-For "";
+       proxy_set_header X-Forwarded-Host "";
+       proxy_set_header X-EventRelay-Socket-IP "";
+       proxy_cache off;
+       location /api/auth/ {
+           client_max_body_size 16k;
+           proxy_pass http://127.0.0.1:3000;
+       }
        location / {
            proxy_pass http://127.0.0.1:3000;
-           proxy_set_header Host relay.example.org;
-           proxy_set_header X-Forwarded-Proto https;
-           proxy_set_header Forwarded "";
-           proxy_set_header X-Forwarded-For "";
-           proxy_set_header X-Forwarded-Host "";
-           proxy_set_header X-EventRelay-Socket-IP "";
-           proxy_cache off;
        }
    }
    ```

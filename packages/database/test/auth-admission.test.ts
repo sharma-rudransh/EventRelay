@@ -62,6 +62,15 @@ afterAll(async () => {
   }
 });
 
+it("accepts authentication JSON at the byte limit", async () => {
+  await request(closed)
+    .post("/api/auth/sign-out")
+    .set("Origin", origin)
+    .type("json")
+    .send("{}".padEnd(16384))
+    .expect(200);
+});
+
 it("preserves the cookie on a sign-out lock timeout and revokes the session on retry", async () => {
   const apiPool = createPool("api");
   const logger = { error: vi.fn(), warn: vi.fn() };
@@ -211,7 +220,13 @@ it("throttles one peer while another can still sign in to the existing account",
       .send(existing)
       .expect(429);
     expect(Number(limited.headers["x-retry-after"])).toBeGreaterThan(0);
-    await second.post(path).set(headers).send(existing).expect(200);
+    await second
+      .post(path)
+      .set(headers)
+      .set("Origin", origin)
+      .type("form")
+      .send(existing)
+      .expect(200);
     const session = await second.get("/api/auth/get-session").expect(200);
     expect(session.body.user.email).toBe(existing.email);
   } finally {

@@ -93,7 +93,13 @@ it("limits the dashboard to the newest 24 tenant events and resolves selected de
   const other = await newOrg(otherOwner);
   const path = `/v1/organizations/${org}/dashboard`;
   const empty = await client(owner).get(path).expect(200);
-  expect(empty.body).toEqual({ events: [], endpoints: [], detail: null });
+  expect(empty.body).toEqual({
+    viewerId: owner,
+    viewerRole: "owner",
+    events: [],
+    endpoints: [],
+    detail: null,
+  });
 
   const ids = Array.from({ length: 26 }, () => randomUUID());
   await pool.query(
@@ -169,12 +175,17 @@ it("requires a session and an explicit same-origin request header for administra
     .expect(401);
 });
 
-it("forwards the session cookie on renewal through an organization route", async () => {
+it("renews interactive sessions but not dashboard polling, with a seven-day ceiling", async () => {
   const { agent, id } = ownerAccount;
+  const org = await newOrg(id);
   await pool.query(
     `UPDATE session SET "expiresAt" = now() + interval '1 hour' WHERE "userId" = $1`,
     [id],
   );
+  const poll = await agent
+    .get(`/v1/organizations/${org}/dashboard`)
+    .expect(200);
+  expect(poll.get("Set-Cookie")).toBeUndefined();
   const renewed = await agent.get("/v1/organizations").expect(200);
   const cookies = renewed.get("Set-Cookie") ?? [];
   expect(
@@ -184,6 +195,16 @@ it("forwards the session cookie on renewal through an organization route", async
   ).toBe(true);
   const subsequent = await agent.get("/v1/organizations").expect(200);
   expect(subsequent.get("Set-Cookie")).toBeUndefined();
+  await pool.query(
+    `UPDATE session SET "createdAt"=now()-interval '167 hours' WHERE "userId"=$1`,
+    [id],
+  );
+  await agent.get("/v1/organizations").expect(200);
+  const { rows } = await pool.query(
+    `SELECT "expiresAt"="createdAt"+interval '168 hours' AS capped FROM session WHERE "userId"=$1`,
+    [id],
+  );
+  expect(rows[0].capped).toBe(true);
 });
 
 it("rejects a cookie for a session whose server-side expiry has passed", async () => {
@@ -362,6 +383,15 @@ it("enforces key scope, organization isolation and immediate revocation", async 
     .send({ name: "publisher", scope: "events:publish" })
     .expect(201);
   const auth = { Authorization: `Bearer ${read.body.token}` };
+  await client(owner)
+    .delete(`${path}/${read.body.id}`)
+    .set(header)
+    .set(actorHeader, outsider)
+    .expect(412);
+  const snapshot = await client(owner)
+    .get(`/v1/organizations/${org}/dashboard`)
+    .expect(200);
+  expect(snapshot.body).toMatchObject({ viewerId: owner, viewerRole: "owner" });
   await client(null).get(`/v1/events/${event}`).set(auth).expect(200);
   await client(null).get(`/v1/events/${foreignEvent}`).set(auth).expect(404);
   await client(null)
@@ -512,6 +542,14 @@ it("publishes through a scoped key and exposes delivery history only to the tena
     .set("Idempotency-Key", "sample")
     .send({ type: "invoice", data: { large: "x".repeat(65536) } })
     .expect(413);
+  const compact = `{"type":"invoice","data":{"amounts":[${Array(7500).fill("1e-6").join(",")}]}}`;
+  expect(Buffer.byteLength(compact)).toBeLessThan(65536);
+  await send()
+    .set(publisher)
+    .set("Idempotency-Key", "sample")
+    .type("json")
+    .send(compact)
+    .expect(413, { error: "invalid_request" });
   await send()
     .set(publisher)
     .set("Idempotency-Key", "sample")
@@ -587,6 +625,81 @@ it("returns backpressure across a tenant's keys and admits a new event when the 
     [org],
   );
   await send(denied).expect(202);
+});
+
+it("orders an in-flight publish and key revocation by which holds the credential first", async () => {
+  const org = await newOrg(owner);
+  const path = `/v1/organizations/${org}/keys`;
+  const issue = async () =>
+    (
+      await client(owner)
+        .post(path)
+        .set(header)
+        .send({ name: "Publisher", scope: "events:publish" })
+        .expect(201)
+    ).body;
+  const send = (token: string, key: string) =>
+    request(app)
+      .post("/v1/events")
+      .set("Authorization", "Bearer " + token)
+      .set("Idempotency-Key", key)
+      .send({ type: "order", data: {} })
+      .then((r) => r.status);
+  const holder = await pool.connect();
+  const {
+    rows: [{ pid }],
+  } = await holder.query("SELECT pg_backend_pid() AS pid");
+  const waiting = (depth: number) =>
+    expect
+      .poll(
+        async () =>
+          (
+            await admin.query(
+              `WITH RECURSIVE chain AS (SELECT $1::int AS pid, 0 AS depth UNION ALL
+     SELECT a.pid,c.depth+1 FROM pg_stat_activity a JOIN chain c ON c.pid=ANY(pg_blocking_pids(a.pid))
+     WHERE c.depth<2) SELECT max(depth) AS depth FROM chain`,
+              [pid],
+            )
+          ).rows[0].depth,
+        { timeout: 3000 },
+      )
+      .toBe(depth);
+  try {
+    const first = await issue();
+    await holder.query("BEGIN");
+    await holder.query("UPDATE api_keys SET revoked_at=now() WHERE id=$1", [
+      first.id,
+    ]);
+    const refused = send(first.token, "refused");
+    await waiting(1);
+    await holder.query("COMMIT");
+    expect(await refused).toBe(401);
+    const second = await issue();
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE events IN SHARE MODE");
+    const accepted = send(second.token, "accepted");
+    await waiting(1);
+    const revoked = client(owner)
+      .delete(`${path}/${second.id}`)
+      .set(header)
+      .then((r) => r.status);
+    await waiting(2);
+    await holder.query("COMMIT");
+    expect(await accepted).toBe(202);
+    expect(await revoked).toBe(204);
+    expect(await send(second.token, "later")).toBe(401);
+    expect(
+      (
+        await pool.query(
+          "SELECT idempotency_key FROM events WHERE organization_id=$1",
+          [org],
+        )
+      ).rows,
+    ).toEqual([{ idempotency_key: "accepted" }]);
+  } finally {
+    await holder.query("ROLLBACK");
+    holder.release();
+  }
 });
 
 it("serves settled publishes and returns retry guidance for a busy organization", async () => {

@@ -1,9 +1,15 @@
 "use client";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Activity, ArrowRight, Waypoints, Webhook, Radio } from "lucide-react";
 import { Workspace } from "./workspace";
 import { AccountId } from "./account-id";
-import { api, ApiError, memberships, message, type Org } from "./client";
+import { api, ApiError, inventory, message, type Org } from "./client";
 import type { Submission, SubmissionRecovery } from "./send-event";
 function Brand() {
   return (
@@ -47,27 +53,82 @@ export default function Page() {
     },
     [scope],
   );
-  const load = useCallback(async (preferred?: string) => {
-    setError("");
-    try {
-      const { list, userId } = await memberships();
-      setUserId(userId);
-      setOrgs(list);
-      setOrg(preferred ?? list[0]?.id ?? "");
-      setScreen(list.length ? "console" : "org");
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
-        setOrgs(null);
-        setSignup(false);
-        setScreen("auth");
-      } else {
-        setError(message(e));
-        setScreen("error");
+  const channel = useRef<BroadcastChannel | null>(null);
+  const generation = useRef(0);
+  const [checking, setChecking] = useState(false);
+  const position = useRef({ after: "", user: null as string | null });
+  const [next, setNext] = useState<string | null>(null);
+  const load = useCallback(
+    async (
+      preferred?: string,
+      resume = false,
+      after = resume ? position.current.after : "",
+    ) => {
+      const request = ++generation.current;
+      if (!resume) setScreen("loading");
+      setError("");
+      try {
+        let result = await inventory<Org>("/v1/organizations", after);
+        if (
+          after &&
+          (!result.list.length || result.userId !== position.current.user)
+        ) {
+          after = "";
+          result = await inventory<Org>("/v1/organizations");
+        }
+        if (request !== generation.current) return;
+        const { list, userId } = result;
+        if (position.current.user !== userId) setSubmissions(new Map());
+        position.current = { after, user: userId };
+        setNext(result.next);
+        setUserId(userId);
+        setOrgs(list);
+        setOrg(
+          (current) =>
+            list.find((o) => o.id === (preferred ?? (resume ? current : "")))
+              ?.id ??
+            list[0]?.id ??
+            "",
+        );
+        setScreen(list.length ? "console" : "org");
+      } catch (e) {
+        if (request !== generation.current) return;
+        if (e instanceof ApiError && e.status === 401) {
+          setUserId(null);
+          setOrgs(null);
+          setSignup(false);
+          setScreen("auth");
+        } else {
+          setError(message(e));
+          setScreen("error");
+        }
+      } finally {
+        if (request === generation.current) setChecking(document.hidden);
       }
-    }
-  }, []);
+    },
+    [],
+  );
   useEffect(() => {
     void load();
+    const updates =
+      typeof BroadcastChannel === "function"
+        ? new BroadcastChannel("eventrelay-session")
+        : null;
+    channel.current = updates;
+    if (updates)
+      updates.onmessage = () => {
+        setSubmissions(new Map());
+        void load();
+      };
+    function visibility() {
+      setChecking(true);
+      if (!document.hidden) void load(undefined, true);
+    }
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      updates?.close();
+      document.removeEventListener("visibilitychange", visibility);
+    };
   }, [load]);
   useEffect(() => {
     if (screen !== "auth") return;
@@ -94,9 +155,16 @@ export default function Page() {
     setError("");
     try {
       if (screen === "org") {
-        const result = await api<{ id: string }>("/v1/organizations", "POST", {
-          name: form.get("name"),
-        });
+        if (!userId) throw new Error("Reload to confirm your account.");
+        const result = await api<{ id: string }>(
+          "/v1/organizations",
+          "POST",
+          {
+            name: form.get("name"),
+          },
+          undefined,
+          { expectedUser: userId },
+        );
         await load(result.id);
       } else {
         await api(
@@ -108,6 +176,7 @@ export default function Page() {
             ...(signup ? { name: form.get("name") } : {}),
           },
         );
+        channel.current?.postMessage("changed");
         await load();
       }
     } catch (e) {
@@ -125,9 +194,28 @@ export default function Page() {
   }
   const signout = async () => {
     await api("/api/auth/sign-out", "POST", {});
+    channel.current?.postMessage("changed");
     setSubmissions(new Map());
     await load();
   };
+  const exit = (
+    <button
+      className="link"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await signout();
+        } catch {
+          setError("Could not confirm sign-out. Please try again.");
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      Sign out
+    </button>
+  );
   if (screen === "loading")
     return (
       <main className="session-loading">
@@ -136,26 +224,34 @@ export default function Page() {
     );
   if (screen === "console" && orgs?.length)
     return (
-      <Workspace
-        compact={compact}
-        toggleCompact={() => setCompact((value) => !value)}
-        key={scope}
-        recovery={
-          userId
-            ? {
-                userId,
-                current: submissions.get(scope),
-                update: updateSubmission,
-              }
-            : undefined
-        }
-        accountId={userId}
-        org={orgs.find((o) => o.id === org)!}
-        orgs={orgs}
-        selectOrg={setOrg}
-        signout={signout}
-        resetSession={load}
-      />
+      <div hidden={checking}>
+        <Workspace
+          compact={compact}
+          toggleCompact={() => setCompact((value) => !value)}
+          key={scope + orgs.find((o) => o.id === org)?.role}
+          recovery={
+            userId
+              ? {
+                  userId,
+                  current: submissions.get(scope),
+                  update: updateSubmission,
+                }
+              : undefined
+          }
+          accountId={userId}
+          org={orgs.find((o) => o.id === org)!}
+          orgs={orgs}
+          firstPage={!!position.current.after}
+          morePages={!!next}
+          selectOrg={(id) => {
+            if (id === "first" || id === "next")
+              void load(undefined, false, id === "next" && next ? next : "");
+            else setOrg(id);
+          }}
+          signout={signout}
+          resetSession={load}
+        />
+      </div>
     );
   return (
     <main className="entry">
@@ -183,6 +279,7 @@ export default function Page() {
             <h2>Connection unavailable</h2>
             <p role="alert">{error}</p>
             <button onClick={() => void load()}>Try again</button>
+            {exit}
           </>
         ) : (
           <>
@@ -270,6 +367,7 @@ export default function Page() {
                 <button className="link" onClick={() => void load()}>
                   Check for workspace access
                 </button>
+                {exit}
               </section>
             )}
             {screen === "auth" && registration === "open" && (

@@ -1,4 +1,5 @@
 import express from "express";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { betterAuth } from "better-auth";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
@@ -50,7 +51,12 @@ export function createApp(
         "/revoke-sessions": false,
       },
     },
-    session: { cookieCache: { enabled: false } },
+    // PostgreSQL additionally caps renewals at seven days from creation.
+    session: {
+      cookieCache: { enabled: false },
+      expiresIn: 86400,
+      updateAge: 3600,
+    },
     telemetry: { enabled: false },
     // Translate known diagnostics to fixed events without forwarding adapter
     // messages or their arguments (which may include database details).
@@ -100,12 +106,28 @@ export function createApp(
       .json({ status: ready ? "ready" : "unavailable" });
   });
 
+  // Bound the stream before the auth adapter parses JSON or form fields.
+  // Pass text, not a parsed object, so the adapter preserves the body format.
+  app.use(
+    "/api/auth",
+    (_req, res, next) => {
+      res.set("Cache-Control", "no-store");
+      next();
+    },
+    express.raw({ type: () => true, limit: "16kb", inflate: false }),
+  );
   app.all("/api/auth/*splat", (req, res) => {
+    if (Buffer.isBuffer(req.body)) req.body = req.body.toString("utf8");
     // The Node adapter passes headers to Better Auth. Only the transport,
     // never the caller or an unconfigured proxy, supplies this identity.
     req.headers[peerHeader] = req.socket.remoteAddress;
     return toNodeHandler(async (request) => {
       const response = await auth.handler(request);
+      if (
+        response.status === 404 &&
+        !response.headers.get("content-type")?.includes("application/json")
+      )
+        return Response.json({ error: "not_found" }, { status: 404 });
       // Classify the library's completed response once, not its raw diagnostics
       // (development builds can log the same database exception twice).
       if (
@@ -134,6 +156,7 @@ export function createApp(
     tenantRoutes(database, async (req, res) => {
       const { headers, response: session } = await auth.api.getSession({
         headers: fromNodeHeaders(req.headers),
+        query: { disableRefresh: /\/dashboard\/?$/i.test(req.path) },
         returnHeaders: true,
       });
       for (const cookie of headers.getSetCookie())
@@ -142,11 +165,41 @@ export function createApp(
     }),
     apiErrorHandler(logger, "/v1"),
   );
-  app.use(apiErrorHandler(logger, ""));
+  app.use(["/api", "/v1"], (_req, res) => {
+    res
+      .set("Cache-Control", "no-store")
+      .status(404)
+      .json({ error: "not_found" });
+  });
+  const setHeaders = dashboardHeaders(dashboard, logger);
   app.use(
     express.static(dashboard, {
-      setHeaders: dashboardHeaders(dashboard, logger),
+      setHeaders,
     }),
   );
+  app.use((req, res, next) => {
+    res.set("Cache-Control", "no-store").status(404);
+    if (!["GET", "HEAD"].includes(req.method) || !req.accepts("html")) {
+      res.json({ error: "not_found" });
+      return;
+    }
+    const file = resolve(dashboard, "404.html");
+    setHeaders(res, file);
+    res.sendFile(
+      file,
+      { cacheControl: false, acceptRanges: false },
+      (error) => {
+        if (!error) return;
+        if ("code" in error && error.code === "ENOENT" && !res.headersSent) {
+          res
+            .type("html")
+            .send(
+              '<!doctype html><html lang="en"><title>Page not found</title><main><h1>Page not found</h1><a href="/">Return to EventRelay</a></main></html>',
+            );
+        } else next(error);
+      },
+    );
+  });
+  app.use(apiErrorHandler(logger, ""));
   return app;
 }

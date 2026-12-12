@@ -27,7 +27,7 @@ export async function dashboard(
 ) {
   const result = await db.query(
     `WITH member AS MATERIALIZED (
-      SELECT organization_id AS org FROM memberships WHERE organization_id=$1 AND user_id=$2
+      SELECT organization_id AS org, role FROM memberships WHERE organization_id=$1 AND user_id=$2
     ), recent AS MATERIALIZED (
       SELECT e.id,e.type,e.created_at FROM member CROSS JOIN LATERAL (
         SELECT id,type,created_at FROM events WHERE organization_id=member.org
@@ -44,7 +44,7 @@ export async function dashboard(
       SELECT e.* FROM events e JOIN member ON e.organization_id=member.org
       WHERE e.id=COALESCE($3::uuid,(SELECT id FROM recent ORDER BY created_at DESC,id DESC LIMIT 1))
     )
-    SELECT
+    SELECT $2::text AS "viewerId", member.role AS "viewerRole",
       COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY created_at DESC,id DESC) FROM activity a),'[]') AS events,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',types[1],'types',types,'enabled',enabled)
         || CASE WHEN r.verified_challenge IS NOT NULL THEN '{"verifiedDestination":true}'::jsonb ELSE '{}'::jsonb END ORDER BY created_at,id)
@@ -54,9 +54,14 @@ export async function dashboard(
         WHERE e.organization_id=member.org AND e.retired_at IS NULL AND types IS NOT NULL),'[]') AS endpoints,
       (SELECT jsonb_build_object('id',i.id,'type',i.type,'data',i.data,'lab_scenario',i.lab_scenario,'deliveries',COALESCE((
         SELECT jsonb_agg(jsonb_build_object('id',d.id,'state',d.state,'endpoint',d.endpoint_id,'count',d.attempt_count,
-          'retired',ep.retired_at IS NOT NULL,'revision',d.destination_revision,'replayed',d.cycle_start > 0,'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
+          'retired',ep.retired_at IS NOT NULL,'revision',d.destination_revision,
+          'currentRevision',ep.current_revision,'recipient',CASE WHEN member.role='owner' THEN
+            CASE WHEN dest.verified_challenge IS NULL THEN 'Controlled receiver' ELSE split_part(dest.url,'/',3) END END,
+          'replayed',d.cycle_start > 0,'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
             (SELECT number,outcome,http_status,started_at FROM delivery_attempts WHERE delivery_id=d.id ORDER BY number DESC LIMIT 6) a),'[]'))
-          ORDER BY d.id) FROM deliveries d JOIN endpoints ep ON ep.id=d.endpoint_id WHERE d.event_id=i.id),'[]')) FROM inspected i) AS detail
+          ORDER BY d.id) FROM deliveries d JOIN endpoints ep ON ep.id=d.endpoint_id
+          JOIN destination_revisions dest ON (dest.organization_id,dest.endpoint_id,dest.revision)=(d.organization_id,d.endpoint_id,d.destination_revision)
+          WHERE d.event_id=i.id),'[]')) FROM inspected i) AS detail
     FROM member`,
     [org, user, selected],
   );

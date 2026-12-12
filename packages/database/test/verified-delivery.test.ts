@@ -353,9 +353,25 @@ it("rotates during a real attempt, retries and replays the pinned URL, and isola
   await one.command("promote", 2, replayKey.rotationId).expect(200);
   trusted.set(original, replayKey.secret);
   trusted.set(replacement, replayKey.secret);
+  const snapshot = await a.agent
+    .get(`/v1/organizations/${a.org}/dashboard`)
+    .query({ event })
+    .expect(200);
+  expect(snapshot.body.detail.deliveries[0]).toMatchObject({
+    revision: 2,
+    currentRevision: 3,
+    recipient: new URL(original).hostname,
+  });
   await one
     .post(`/v1/organizations/${a.org}/deliveries/${h.id}/replay`, {
       afterAttempt: 2,
+      expectedCurrentRevision: 2,
+    })
+    .expect(409);
+  await one
+    .post(`/v1/organizations/${a.org}/deliveries/${h.id}/replay`, {
+      afterAttempt: 2,
+      expectedCurrentRevision: 3,
     })
     .expect(202);
   await poll();

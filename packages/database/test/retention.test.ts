@@ -9,7 +9,7 @@ import {
 import { publishEvent } from "../src/ingestion.ts";
 import { migrate } from "../src/migrate.ts";
 import { createPool } from "../src/pool.ts";
-import { retentionBatch } from "../src/retention.ts";
+import { retentionBatch, retentionCycle } from "../src/retention.ts";
 
 const schema = "retention_" + randomUUID().replaceAll("-", "");
 const admin = createPool();
@@ -96,6 +96,29 @@ async function eventIds() {
     await db.query<{ id: string }>("SELECT id FROM events ORDER BY id")
   ).rows.map((r) => r.id);
 }
+
+it("catches up across bounded transactions, reports overdue work and respects stop", async () => {
+  const stop = new AbortController();
+  await db.query(
+    `INSERT INTO events(organization_id,type,data,created_at,retention_check_at)
+    SELECT $1,'old','{}',now()-interval '31 days',now()-interval '1 hour' FROM generate_series(1,310)`,
+    [org],
+  );
+  const first = await retentionCycle(db, stop.signal);
+  expect(first).toMatchObject({ batches: 6, deleted: 300, due: 10 });
+  expect(first.oldestSeconds).toBeGreaterThanOrEqual(3600);
+  stop.abort();
+  expect(await retentionCycle(db, stop.signal)).toMatchObject({
+    deleted: 0,
+    due: 10,
+  });
+  expect(await retentionCycle(db, new AbortController().signal)).toMatchObject({
+    batches: 1,
+    deleted: 10,
+    due: 0,
+    oldestSeconds: 0,
+  });
+});
 
 it("previews without writes, caps each batch and does not release another tenant's key", async () => {
   const publish = (tenant: string) =>

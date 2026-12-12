@@ -17,6 +17,8 @@ export type Delivery = {
   replayed: boolean;
   retired?: boolean;
   revision?: number;
+  currentRevision?: number;
+  recipient?: string | null;
   attempts: {
     number: number;
     outcome: string | null;
@@ -26,6 +28,8 @@ export type Delivery = {
 };
 export type LabScenario = "retry_once" | "reject";
 export type Snapshot = {
+  viewerId: string;
+  viewerRole: string;
   events: EventRow[];
   endpoints: {
     id: string;
@@ -76,7 +80,9 @@ async function request(
     signal: signal ?? AbortSignal.timeout(10000),
     headers:
       method === "GET"
-        ? {}
+        ? options
+          ? { "X-EventRelay-Expected-User": options.expectedUser }
+          : {}
         : {
             "Content-Type": "application/json",
             "X-EventRelay-Request": "1",
@@ -116,11 +122,27 @@ export async function api<T>(
   const response = await request(path, method, body, signal, options);
   return response.status === 204 ? (undefined as T) : response.json();
 }
-export async function memberships() {
-  const response = await request("/v1/organizations");
+export async function inventory<T>(
+  path: string,
+  after = "",
+  signal?: AbortSignal,
+) {
+  const response = await request(
+    path + (after ? "?after=" + encodeURIComponent(after) : ""),
+    "GET",
+    undefined,
+    signal,
+  );
   return {
     userId: response.headers.get("X-EventRelay-User-ID"),
-    list: (await response.json()) as Org[],
+    next: response.headers.get("X-EventRelay-Next"),
+    list: (await response.json()) as T[],
+  };
+}
+export function ownerAction(user: string | null) {
+  return async <T = void>(path: string, method: string, body?: unknown) => {
+    if (!user) throw new Error("Reload to confirm your account.");
+    return api<T>(path, method, body, undefined, { expectedUser: user });
   };
 }
 export function message(error: unknown) {

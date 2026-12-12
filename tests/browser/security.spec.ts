@@ -1,5 +1,38 @@
 import { expect, test } from "@playwright/test";
 
+test("unknown routes keep the security policy and offer keyboard recovery", async ({
+  page,
+  request,
+}) => {
+  for (const path of ["/v1/unknown", "/api/unknown", "/api/auth/unknown"]) {
+    const response = await request.get(path);
+    expect(response.status()).toBe(404);
+    expect(response.headers()).toMatchObject({
+      "content-type": expect.stringContaining("application/json"),
+      "cache-control": "no-store",
+      "x-frame-options": "DENY",
+    });
+  }
+  const response = await page.goto("/missing/dashboard");
+  expect(response!.status()).toBe(404);
+  expect(await response!.allHeaders()).toMatchObject({
+    "content-type": expect.stringContaining("text/html"),
+    "content-security-policy": expect.stringContaining(
+      "frame-ancestors 'none'",
+    ),
+    "cache-control": "no-store",
+  });
+  await expect(
+    page.getByRole("heading", { name: "Page not found" }),
+  ).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("link", { name: "Return to EventRelay" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
+});
+
 test("the exported dashboard enforces CSP while API and static responses carry browser protections", async ({
   page,
   request,

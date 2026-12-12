@@ -39,6 +39,15 @@ dst() { docker compose -f "${COMPOSE_FILE_PATH:?}" --env-file "${DEST_ENV:?}" -p
 
    `--no-acl` also skips the optional retention grants. Leave retention stopped. If you re-enable it after the rollback window, use a fresh `RETENTION_DB_PASSWORD` on the destination and follow the [provision and preview steps](event-retention.md#preview-enable-and-stop).
 
+   **Before starting the API**, invalidate all restored browser sessions and pending authentication verifications. Confirm `dst` is the isolated destination and the source remains fenced. With `COMPOSE_FILE_PATH` pointing to the checkout's `compose.yaml`, run:
+
+   ```sh
+   dst exec -T db sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+     < "$(dirname "$COMPOSE_FILE_PATH")/scripts/invalidate-restored-sessions.sql"
+   ```
+
+   Require a successful commit. Every browser must sign in again, including sessions that were valid at backup time. This does not reset passwords or revoke API keys. Independently reconcile password changes since the snapshot, removed users, memberships, revoked API keys and receiver secrets before reopening access. If reconciliation is incomplete or the invalidation fails, keep the destination offline.
+
 3. Restore the receiver directory into the **empty destination** receiver volume, readable and writable by the image's `node` user (directory mode `0700`). With the receiver stopped, check `PRAGMA integrity_check` on the restored SQLite database and compare receipt IDs and effect counts with the source. Restore protected config and signing material through the normal secret mechanism. On a rehearsal, route **only** to controlled test receivers; a restored queue still contains its original URLs.
 
    ```sh

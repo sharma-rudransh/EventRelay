@@ -4,7 +4,10 @@ info:
   version: 0.1.0
   description: >-
     Local delivery API, dashboard operations and the email session endpoints used by the console.
-    The controlled receiver is internal.
+    The controlled receiver is internal. Authentication bodies are limited to 16 KiB uncompressed (413 if exceeded).
+    The console sends X-EventRelay-Expected-User on organization mutations. A supplied account
+    that differs from the session is rejected with 412 before the operation. This header
+    is a precondition only; operations that require it explicitly list it below.
 servers:
   - url: http://127.0.0.1:3000
 paths:
@@ -303,14 +306,18 @@ paths:
   /v1/organizations:
     get:
       summary: List your organizations
+      parameters:
+        - $ref: "#/components/parameters/InventoryCursor"
       security:
         - Session: []
       responses:
         "500":
           $ref: "#/components/responses/InternalError"
         "200":
-          description: Memberships
+          description: Up to 50 memberships in ID order
           headers:
+            X-EventRelay-Next:
+              schema: { type: string, format: uuid }
             X-EventRelay-User-ID:
               description: Signed-in account that owns this membership list.
               schema: { type: string }
@@ -320,6 +327,7 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Organization"
+        "400": { $ref: "#/components/responses/Status400" }
         "401":
           $ref: "#/components/responses/Status401"
     post:
@@ -327,6 +335,9 @@ paths:
       security:
         - Session: []
       responses:
+        "409":
+          { description: Installation or account organization limit reached }
+        "429": { $ref: "#/components/responses/Status429" }
         "500":
           $ref: "#/components/responses/InternalError"
         "201":
@@ -508,11 +519,16 @@ paths:
       - $ref: "#/components/parameters/org"
     get:
       summary: List active and revoked API key metadata as the owner
+      parameters:
+        - $ref: "#/components/parameters/InventoryCursor"
       security:
         - Session: []
       responses:
         "200":
-          description: Newest first, or an empty list. Never includes tokens or their hashes.
+          description: Up to 50 keys, newest first, or an empty list. Never includes tokens or their hashes.
+          headers:
+            X-EventRelay-Next:
+              schema: { type: string, format: uuid }
           content:
             application/json:
               schema:
@@ -529,6 +545,7 @@ paths:
                     createdAt: { type: string, format: date-time }
                     revokedAt:
                       { type: string, format: date-time, nullable: true }
+        "400": { $ref: "#/components/responses/Status400" }
         "401":
           $ref: "#/components/responses/Status401"
         "404":
@@ -541,6 +558,7 @@ paths:
       security:
         - Session: []
       responses:
+        "409": { description: Active key limit reached }
         "429":
           $ref: "#/components/responses/Status429"
         "500":
@@ -639,7 +657,7 @@ paths:
         "404":
           $ref: "#/components/responses/Status404"
         "409":
-          description: This UUID was already used for a different name or scope.
+          description: This UUID was already used for a different name or scope, or the active key limit was reached.
         "412":
           description: The session does not match the expected account.
         "413":
@@ -1309,6 +1327,11 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 2147483647
+                expectedCurrentRevision:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+                  description: Reject a new replay with 409 if routing changed after review. The delivery always retains its original revision.
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
   /v1/organizations/{org}/dashboard:
@@ -1365,6 +1388,11 @@ components:
       scheme: bearer
       description: Organization key issued with either events:read or events:publish scope.
   parameters:
+    InventoryCursor:
+      name: after
+      in: query
+      description: Pass X-EventRelay-Next from the preceding response until that header is absent.
+      schema: { type: string, format: uuid }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1460,7 +1488,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Status413:
-      description: Request body too large
+      description: Request body too large, or the serialized event envelope exceeds 64 KiB after JSON normalization.
       content:
         application/json:
           schema:
@@ -1732,6 +1760,13 @@ components:
           description: An owner has replayed this delivery at least once.
         retired: { type: boolean }
         revision: { type: integer }
+        currentRevision: { type: integer }
+        recipient:
+          {
+            type: string,
+            nullable: true,
+            description: "Original host or controlled receiver label for owners, null for members.",
+          }
         attempts:
           type: array
           items:
@@ -1756,10 +1791,14 @@ components:
     Dashboard:
       type: object
       required:
+        - viewerId
+        - viewerRole
         - events
         - endpoints
         - detail
       properties:
+        viewerId: { type: string }
+        viewerRole: { type: string, enum: [owner, member] }
         events:
           type: array
           items:
