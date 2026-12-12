@@ -2,12 +2,47 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import pino from "pino";
 import request from "supertest";
+import { request as httpRequest } from "node:http";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import * as tenancy from "../../../packages/database/src/tenancy.ts";
 import { AdmissionBusy } from "../../../packages/database/src/admission.ts";
 import { createApp } from "../src/app.ts";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("bounds authentication streams with and without a declared length", async () => {
+  const { app, pool, lines } = fixture();
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const path = "/api/auth/sign-out";
+  try {
+    await request(server)
+      .post(path)
+      .type("json")
+      .send("{}".padEnd(16385))
+      .expect("Cache-Control", "no-store")
+      .expect(413, { error: "invalid_request" });
+    const req = httpRequest({
+      hostname: "127.0.0.1",
+      port: (server.address() as AddressInfo).port,
+      path,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    const response = once(req, "response");
+    req.write("{}".padEnd(16384));
+    req.end(" ");
+    const [res] = await response;
+    res.resume();
+    expect(res.statusCode).toBe(413);
+    expect(lines).toEqual([]);
+  } finally {
+    server.close();
+    await pool.end();
+  }
+});
 
 function fixture() {
   const pool = new Pool();
@@ -27,6 +62,7 @@ it("logs an unexpected publish failure once, using only safe fields", async () =
   const key = "er_" + randomBytes(32).toString("base64url");
   const suppliedId = randomUUID();
   vi.spyOn(tenancy, "lookupKey").mockResolvedValue({
+    id: randomUUID(),
     scope: "events:publish",
     organization_id: randomUUID(),
   });
@@ -82,6 +118,7 @@ it("keeps expected request and admission errors out of the error log", async () 
       .expect(429, { error: "admission_busy" })
       .expect("Retry-After", "1");
     lookup.mockResolvedValueOnce({
+      id: randomUUID(),
       scope: "events:publish",
       organization_id: randomUUID(),
     });

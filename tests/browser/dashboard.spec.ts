@@ -13,6 +13,103 @@ declare global {
 }
 const headers = { "X-EventRelay-Request": "1" };
 const password = () => randomUUID() + randomUUID();
+for (const populated of [false, true])
+  test(`expired receipt returns to the original endpoint with ${populated ? "populated" : "empty"} history`, async ({
+    page,
+  }) => {
+    const id = randomUUID(),
+      event = randomUUID(),
+      root = "/v1/organizations/demo";
+    await page.route("**/v1/organizations", (r) =>
+      r.fulfill({
+        headers: { "X-EventRelay-User-ID": "viewer" },
+        json: [{ id: "demo", name: "Demo", role: "owner" }],
+      }),
+    );
+    const complete = Promise.withResolvers<void>();
+    const events = populated
+      ? [
+          {
+            id: randomUUID(),
+            type: "latest",
+            created_at: new Date().toISOString(),
+            active: 0,
+            total: 0,
+            dead: 0,
+            delivered: 0,
+          },
+        ]
+      : [];
+    await page.route(`**${root}/dashboard*`, async (r) => {
+      if (r.request().url().includes(event)) await complete.promise;
+      await r.fulfill({
+        json: {
+          viewerId: "viewer",
+          viewerRole: "owner",
+          events,
+          endpoints: [],
+          detail: null,
+        },
+      });
+    });
+    await page.route(`**${root}/endpoints?retired=true`, (r) =>
+      r.fulfill({
+        json: {
+          items: [
+            { id, types: ["invoice"], retiredAt: new Date().toISOString() },
+          ],
+        },
+      }),
+    );
+    await page.route(`**${root}/endpoints/${id}`, (r) =>
+      r.fulfill({
+        json: {
+          id,
+          receipt: { inFlight: [], canceled: [{ id: randomUUID(), event }] },
+        },
+      }),
+    );
+    await page.goto("/");
+    const click = async (name: RegExp) =>
+      page.getByRole("button", { name }).click();
+    await click(/^Endpoints$/);
+    await click(/View retired endpoints/);
+    await click(/^invoice/);
+    await page.getByText("Canceled deliveries", { exact: false }).click();
+    await click(/Inspect delivery/);
+    await expect(page.getByText("Loading event…")).toBeVisible();
+    complete.resolve();
+    await expect(page.getByText(/Event unavailable/)).toBeVisible();
+    await click(/Back to retirement receipt/);
+    await expect(
+      page.getByRole("region", { name: "Retirement receipt" }),
+    ).toContainText("1 canceled");
+  });
+test("an account without a workspace can retry sign-out after a failure", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await page.route("**/v1/organizations", (r) =>
+    r.fulfill(
+      attempts === 2
+        ? { status: 401, json: {} }
+        : { headers: { "X-EventRelay-User-ID": "new-user" }, json: [] },
+    ),
+  );
+  await page.route("**/api/auth/sign-out", (r) =>
+    r.fulfill(
+      ++attempts === 1
+        ? { status: 503, json: {} }
+        : { json: { success: true } },
+    ),
+  );
+  await page.goto("/");
+  const logout = page.getByRole("button", { name: "Sign out" });
+  await logout.click();
+  await expect(page.getByText(/Could not confirm sign-out/)).toBeVisible();
+  await logout.click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+});
 test("closed registration is visible above the sign-in form on a phone", async ({
   page,
 }) => {
@@ -52,6 +149,10 @@ async function checkStaleTab(
   credentials: { email: string; password: string },
 ) {
   const session = page.context().request;
+  // Exercise the server precondition even if the old tabs missed broadcasts.
+  await page.context().addInitScript(() => {
+    Object.defineProperty(window, "BroadcastChannel", { value: undefined });
+  });
   await page.goto("/");
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByText("Send event", { exact: true }).click();
@@ -63,12 +164,13 @@ async function checkStaleTab(
   await expect(retry).toBeVisible();
   // Model a background tab whose dashboard poll misses the brief sign-out.
   const lastSnapshot = await (await session.get(`${root}/dashboard`)).json();
+  let resume = false;
   await page.route(`**${root}/dashboard*`, (r) =>
-    r.fulfill({ json: lastSnapshot }),
+    resume ? r.continue() : r.fulfill({ json: lastSnapshot }),
   );
   const team = await page.context().newPage();
   await team.route(`**${root}/dashboard*`, (r) =>
-    r.fulfill({ json: lastSnapshot }),
+    resume ? r.continue() : r.fulfill({ json: lastSnapshot }),
   );
   await team.goto("/");
   await team.getByRole("button", { name: "Team", exact: true }).click();
@@ -100,6 +202,7 @@ async function checkStaleTab(
   );
   await confirm.click();
   const refusalResponse = await rejected;
+  await team.unroute(`**${root}/dashboard*`);
   expect(
     refusalResponse.request().headers()["x-eventrelay-expected-user"],
   ).toBe(first);
@@ -122,6 +225,7 @@ async function checkStaleTab(
   );
   await retry.click();
   const result = await refusal;
+  resume = true;
   expect(result.request().headers()["x-eventrelay-expected-user"]).toBe(first);
   expect(result.status()).toBe(412);
   expect(await (await refresh).headerValue("x-eventrelay-user-id")).toBe(

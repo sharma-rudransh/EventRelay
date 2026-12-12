@@ -16,7 +16,15 @@ test("a late size rejection restores an editable draft without clearing the othe
     }),
   );
   await page.route("**/dashboard*", (r) =>
-    r.fulfill({ json: { events: [], endpoints: [], detail: null } }),
+    r.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        events: [],
+        endpoints: [],
+        detail: null,
+      },
+    }),
   );
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -94,7 +102,15 @@ test("an unconfirmed submission is not restored for another owner of the same wo
   await page.route(`**/${org}/dashboard*`, (route) =>
     route.fulfill(
       viewer
-        ? { json: { events: [], endpoints: [], detail: null } }
+        ? {
+            json: {
+              viewerId: viewer,
+              viewerRole: "owner",
+              events: [],
+              endpoints: [],
+              detail: null,
+            },
+          }
         : { status: 401, json: { error: "session_required" } },
     ),
   );
@@ -136,7 +152,15 @@ test("a double click, lost response and retry keep one submission; Send another 
     }),
   );
   await page.route(`**/${org}/dashboard*`, (r) =>
-    r.fulfill({ json: { events: [], endpoints: [], detail: null } }),
+    r.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        events: [],
+        endpoints: [],
+        detail: null,
+      },
+    }),
   );
   const keys: string[] = [];
   let release!: () => void;

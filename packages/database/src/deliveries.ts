@@ -254,6 +254,7 @@ export async function replayDelivery(
   id: string,
   user: string,
   afterAttempt: number,
+  expectedCurrentRevision?: number,
 ) {
   return admissionTransaction(db, `${org}/${user}`, async (tx) => {
     if (!(await lockTenant(tx, org, user))) return 404;
@@ -263,27 +264,34 @@ export async function replayDelivery(
       attempt_count: number;
       already_replayed: boolean;
       retired_at: Date | null;
+      current_revision: number;
     }>(
       `WITH owned AS MATERIALIZED (
-       SELECT d.id, d.state, d.attempt_count, ep.retired_at FROM deliveries d JOIN endpoints ep ON ep.id=d.endpoint_id JOIN memberships m ON m.organization_id = d.organization_id
+       SELECT d.id, d.state, d.attempt_count, ep.retired_at, ep.current_revision FROM deliveries d JOIN endpoints ep ON ep.id=d.endpoint_id JOIN memberships m ON m.organization_id = d.organization_id
        WHERE d.id = $1 AND d.organization_id = $2 AND m.user_id = $3 AND m.role = 'owner'
        FOR UPDATE OF d
      ), replayed AS (
        UPDATE deliveries d SET state = 'pending', available_at = clock_timestamp(), retry_until = DEFAULT, cycle_start = d.attempt_count
         FROM owned WHERE d.id = owned.id AND owned.state = 'dead_letter' AND owned.retired_at IS NULL
-          AND owned.attempt_count = $5 AND $4::boolean
+           AND owned.attempt_count = $5 AND $4::boolean
+           AND ($6::int IS NULL OR owned.current_revision=$6)
        RETURNING d.id, d.attempt_count
      ), audited AS (
        INSERT INTO delivery_replays (delivery_id, after_attempt, requested_by)
        SELECT id, attempt_count, $3 FROM replayed
-      ) SELECT state, attempt_count, retired_at, EXISTS (
+       ) SELECT state, attempt_count, retired_at, current_revision, EXISTS (
           SELECT 1 FROM delivery_replays r WHERE r.delivery_id = owned.id AND r.after_attempt = $5
         ) AS already_replayed FROM owned`,
-      [id, org, user, canQueue, afterAttempt],
+      [id, org, user, canQueue, afterAttempt, expectedCurrentRevision ?? null],
     );
     const delivery = result.rows.at(0);
     if (!delivery) return 404;
     if (delivery.already_replayed) return 200;
+    if (
+      expectedCurrentRevision !== undefined &&
+      delivery.current_revision !== expectedCurrentRevision
+    )
+      return 409;
     if (delivery.retired_at) return 409;
     if (
       delivery.state !== "dead_letter" ||

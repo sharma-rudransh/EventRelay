@@ -161,6 +161,12 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       .getByRole("button", { name: /invoice.closed.*HTTP 410/ })
       .click();
     await expect(member.locator(".delivery")).toHaveCount(1);
+    const memberSnapshot = await member.request.get(
+      `${origin}${root}/dashboard?event=${eventId}`,
+    );
+    expect(
+      (await memberSnapshot.json()).detail.deliveries[0].recipient,
+    ).toBeNull();
     await expect(member.locator(".delivery")).toContainText(id.slice(0, 8));
     await expect(
       member.getByRole("button", { name: "Replay delivery" }),
@@ -249,6 +255,32 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     const delivery = page.locator(".delivery");
     await expect(delivery).toHaveCount(1);
     await expect(delivery.locator("code")).toHaveText(id);
+    await expect(delivery).toContainText("Controlled receiver");
+    // Model a cutover while the owner is inspecting the historical failure.
+    await db.query(
+      `WITH next AS (
+      INSERT INTO destination_revisions(organization_id,endpoint_id,revision,url)
+      SELECT organization_id,endpoint_id,2,'https://fixture.invalid/new' FROM deliveries WHERE id=$1
+      RETURNING endpoint_id)
+      UPDATE endpoints SET current_revision=2 FROM next WHERE endpoints.id=next.endpoint_id`,
+      [id],
+    );
+    await expect(delivery).toContainText("previous destination");
+    const replay = delivery.getByRole("button", { name: "Replay delivery" });
+    page.once("dialog", async (dialog) => {
+      await dialog.dismiss();
+    });
+    await replay.click();
+    expect(
+      (
+        await db.query("SELECT 1 FROM delivery_replays WHERE delivery_id=$1", [
+          id,
+        ])
+      ).rowCount,
+    ).toBe(0);
+    page.once("dialog", async (dialog) => {
+      await dialog.accept();
+    });
     const replayed = page.waitForResponse((r) =>
       r.url().endsWith(`/deliveries/${id}/replay`),
     );

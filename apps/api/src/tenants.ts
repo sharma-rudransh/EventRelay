@@ -32,6 +32,8 @@ import {
 import { findEvent } from "../../../packages/database/src/records.ts";
 import {
   createOrganization,
+  inventoryLimits,
+  inventoryPageSize,
   issueKey,
   type KeyScope,
   listKeyMetadata,
@@ -67,6 +69,24 @@ export function tenantRoutes(
   sessionUser: (req: Request, res: Response) => Promise<string | null>,
 ) {
   const router = Router();
+  const limits = inventoryLimits();
+  function inventory<T extends { id: string }>(res: Response, rows: T[]) {
+    if (rows.length > inventoryPageSize)
+      res.set("X-EventRelay-Next", rows[inventoryPageSize - 1].id);
+    res.json(rows.slice(0, inventoryPageSize));
+  }
+  const cursor: RequestHandler<Record<string, string>> = (req, res, next) => {
+    const after = req.query.after;
+    if (
+      after !== undefined &&
+      (typeof after !== "string" || !uuid.test(after))
+    ) {
+      res.status(400).json({ error: "invalid_cursor" });
+      return;
+    }
+    res.locals.after = after;
+    next();
+  };
   router.use((_req, res, next) => {
     res.set("Cache-Control", "no-store");
     next();
@@ -87,6 +107,7 @@ export function tenantRoutes(
         return;
       }
       res.locals.organizationId = key.organization_id;
+      res.locals.keyId = key.id;
       next();
     };
   }
@@ -123,7 +144,7 @@ export function tenantRoutes(
       key,
       type,
       data,
-      owner === undefined ? undefined : { owner },
+      owner === undefined ? { keyId: res.locals.keyId } : { owner },
     );
     if (result.status === 429)
       res.set(
@@ -188,6 +209,11 @@ export function tenantRoutes(
       res.status(403).json({ error: "request_header_required" });
       return;
     }
+    const expected = req.get("X-EventRelay-Expected-User");
+    if (expected !== undefined && expected !== user) {
+      res.status(412).json({ error: "session_account_mismatch" });
+      return;
+    }
     res.locals.userId = user;
     next();
   });
@@ -220,9 +246,14 @@ export function tenantRoutes(
   router.use("/organizations", json({ limit: "8kb" }));
   mountReceiverVerification(router, db);
   mountEndpointSigning(router, db);
-  router.get("/organizations", async (_req, res) => {
-    const organizations = await listOrganizations(db, res.locals.userId);
-    res.set("X-EventRelay-User-ID", res.locals.userId).json(organizations);
+  router.get("/organizations", cursor, async (_req, res) => {
+    const organizations = await listOrganizations(
+      db,
+      res.locals.userId,
+      res.locals.after,
+    );
+    res.set("X-EventRelay-User-ID", res.locals.userId);
+    inventory(res, organizations);
   });
   router.post("/organizations", async (req, res) => {
     const name = label(req.body?.name);
@@ -230,7 +261,14 @@ export function tenantRoutes(
       res.status(400).json({ error: "invalid_name" });
       return;
     }
-    res.status(201).json(await createOrganization(db, name, res.locals.userId));
+    const created = await createOrganization(
+      db,
+      name,
+      res.locals.userId,
+      limits,
+    );
+    if (!created) res.status(409).json({ error: "organization_limit" });
+    else res.status(201).json(created);
   });
   router.get("/organizations/:org/members", async (req, res) => {
     const after = req.query.after ?? "";
@@ -357,7 +395,12 @@ export function tenantRoutes(
   router.post("/organizations/:org/deliveries/:id/replay", async (req, res) => {
     const { org, id } = req.params;
     const afterAttempt = req.body?.afterAttempt;
+    const expected = req.body?.expectedCurrentRevision;
     if (
+      (expected !== undefined &&
+        (!Number.isInteger(expected) ||
+          expected < 1 ||
+          expected > 2147483647)) ||
       !Number.isInteger(afterAttempt) ||
       afterAttempt < 1 ||
       afterAttempt > 2147483647
@@ -366,7 +409,14 @@ export function tenantRoutes(
       return;
     }
     const status = uuid.test(id)
-      ? await replayDelivery(db, org, id, res.locals.userId, afterAttempt)
+      ? await replayDelivery(
+          db,
+          org,
+          id,
+          res.locals.userId,
+          afterAttempt,
+          expected,
+        )
       : 404;
     if (status === 202 || status === 200) {
       res.status(status).json({ id });
@@ -523,13 +573,19 @@ export function tenantRoutes(
           : { error: result.error ?? "idempotency_conflict" },
       );
   });
-  router.get("/organizations/:org/keys", async (req, res) => {
-    const keys = await listKeyMetadata(db, req.params.org, res.locals.userId);
+  router.get("/organizations/:org/keys", cursor, async (req, res) => {
+    const keys = await listKeyMetadata(
+      db,
+      req.params.org,
+      res.locals.userId,
+      res.locals.after,
+    );
     if (keys === null) {
       res.status(404).json({ error: "not_found" });
       return;
     }
-    res.json(
+    inventory(
+      res,
       keys.map(({ id, name, scope, createdAt, revokedAt }) => ({
         id,
         name,
@@ -559,11 +615,13 @@ export function tenantRoutes(
       name,
       scope,
       requestId,
+      limits,
     );
     if (!key) {
       res.status(404).json({ error: "not_found" });
       return;
     }
+    if (key.status === 429) res.set("Retry-After", "60");
     res.status(key.status).json(key.body);
   };
   router.post("/organizations/:org/keys", issue);

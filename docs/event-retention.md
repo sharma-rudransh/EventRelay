@@ -9,7 +9,9 @@ Retention is off in the normal Compose app profile. When enabled, it permanently
 - An accepted replay makes the delivery active again. Its next terminal transition starts a fresh window. If deletion commits first, a later replay returns `404`.
 - Migration 020 deletes nothing. It gives pre-upgrade history at least 30 days from migration before its first check, even for events that already look old. Allow a maintenance window for the new index.
 
-The scheduler examines up to 50 due **events** per transaction using the `events_due_for_retention` index. It waits ten seconds between batches. An event with several deliveries or many replays can have more than 50 child rows. A busy event can be checked later; expiration is a minimum age, not a deletion deadline.
+The scheduler examines up to 50 due **events** per transaction using the `events_due_for_retention` index. A catch-up cycle starts at most six transactions in two seconds, stops after a partial batch and waits ten seconds before trying again. An in-flight transaction can finish beyond that budget. A busy event can be checked later; expiration is a minimum age, not a deletion deadline.
+
+Watch `event_retention` logs for `due` (remaining scheduled checks, capped at 10001), `dueChange` (change since the prior cycle, initially relative to zero), and `oldestSeconds` (age of the oldest overdue check, including locked rows). Route `retention_lag` warnings to the operator: three consecutive cycles at least five minutes behind trigger a warning. Check disk space, database waits and incoming volume. Reduce publishing if lag keeps growing. The cap can hide backlog growth, so watch age too. These are checks due, not necessarily deletable events.
 
 ## Preview, enable and stop
 

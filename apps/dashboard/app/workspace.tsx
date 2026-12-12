@@ -44,6 +44,7 @@ import {
   api,
   ApiError,
   message,
+  ownerAction,
   shortId,
   time,
   type Snapshot,
@@ -93,6 +94,8 @@ export function Workspace({
   toggleCompact,
   org,
   orgs,
+  firstPage,
+  morePages,
   selectOrg,
   signout,
   resetSession,
@@ -103,6 +106,8 @@ export function Workspace({
   toggleCompact: () => void;
   org: Org;
   orgs: Org[];
+  firstPage: boolean;
+  morePages: boolean;
   selectOrg: (id: string) => void;
   signout: () => Promise<void>;
   resetSession: () => Promise<void>;
@@ -110,6 +115,7 @@ export function Workspace({
   const [view, setView] = useState<Section>("Overview"),
     [data, setData] = useState<Snapshot | null>(null),
     [event, setEvent] = useState(""),
+    [loadedEvent, setLoadedEvent] = useState(""),
     [labEvent, setLabEvent] = useState(""),
     [revision, refresh] = useState(0),
     [offline, setOffline] = useState(false),
@@ -119,6 +125,7 @@ export function Workspace({
     [endpoint, setEndpoint] = useState(""),
     [scenario, setScenario] = useState("retry_once");
   const root = "/v1/organizations/" + org.id;
+  const mutate = ownerAction(accountId);
   const [inboxDelivery, setInboxDelivery] = useState("");
   const inboxBack = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -157,7 +164,7 @@ export function Workspace({
       running = false;
     const ctrl = new AbortController();
     async function poll() {
-      if (!active || running) return;
+      if (!active || running || document.hidden) return;
       running = true;
       clearTimeout(timer);
       let interval = 2000;
@@ -171,7 +178,15 @@ export function Workspace({
           AbortSignal.any([ctrl.signal, AbortSignal.timeout(8000)]),
         );
         if (active) {
+          if (
+            snapshot.viewerId !== accountId ||
+            snapshot.viewerRole !== org.role
+          ) {
+            void resetSession();
+            return;
+          }
           setData(snapshot);
+          setLoadedEvent(event);
           setOffline(false);
           if (
             snapshot.detail?.deliveries.some((d) =>
@@ -197,15 +212,17 @@ export function Workspace({
     }
     void poll();
     window.addEventListener("online", poll);
+    document.addEventListener("visibilitychange", poll);
     window.addEventListener("offline", disconnected);
     return () => {
       active = false;
       ctrl.abort();
       clearTimeout(timer);
       window.removeEventListener("online", poll);
+      document.removeEventListener("visibilitychange", poll);
       window.removeEventListener("offline", disconnected);
     };
-  }, [root, event, revision, resetSession]);
+  }, [root, event, revision, resetSession, accountId, org.role]);
   const owner = org.role === "owner";
   async function act(fn: () => Promise<void>) {
     setBusy(true);
@@ -214,6 +231,10 @@ export function Workspace({
       await fn();
       refresh((v) => v + 1);
     } catch (e) {
+      if (e instanceof ApiError && e.code === "session_account_mismatch") {
+        void resetSession();
+        return;
+      }
       setRateLimited(e instanceof ApiError && e.status === 429);
       setError(message(e));
     } finally {
@@ -238,7 +259,7 @@ export function Workspace({
           scenario,
           requestId: crypto.randomUUID(),
         };
-      const r = await api<{ id: string }>(
+      const r = await mutate<{ id: string }>(
         root + "/lab",
         "POST",
         pendingRun.current,
@@ -253,7 +274,7 @@ export function Workspace({
     const form = e.currentTarget;
     const type = new FormData(form).get("type");
     void act(async () => {
-      await api(root + "/endpoints", "POST", { type });
+      await mutate(root + "/endpoints", "POST", { type });
       form.reset();
     });
   }
@@ -280,6 +301,11 @@ export function Workspace({
   const attention =
     events.find((e) => e.dead > 0) ?? events.find((e) => e.active > 0);
   function inspector() {
+    const fromReceipt =
+      retirement &&
+      [...retirement.receipt.canceled, ...retirement.receipt.inFlight].some(
+        (item) => item.event === event,
+      );
     const deliveries =
       view === "Inbox"
         ? detail?.deliveries.filter((d) => d.id === inboxDelivery)
@@ -296,9 +322,27 @@ export function Workspace({
           <p className="empty">
             Run a scenario to see the receiver’s actual responses here.
           </p>
+        ) : event && loadedEvent === event && !detail ? (
+          <div className="empty">
+            <p role="status">
+              Event unavailable. Its history may have expired.
+            </p>
+            {view === "Events" && (
+              <button
+                onClick={() => {
+                  setEvent("");
+                  if (fromReceipt) go("Endpoints");
+                }}
+              >
+                {fromReceipt
+                  ? "Back to retirement receipt"
+                  : "Back to recent events"}
+              </button>
+            )}
+          </div>
         ) : !detail || (event && detail.id !== event) ? (
           <p className="empty">
-            {events.length
+            {event || events.length
               ? "Loading event…"
               : "Select an event to inspect its delivery attempts."}
           </p>
@@ -360,20 +404,44 @@ export function Workspace({
                   <p>Endpoint retired. No further attempts will be made.</p>
                 )}
                 {owner && !d.retired && d.state === "dead_letter" && (
-                  <button
-                    disabled={busy || offline}
-                    onClick={() =>
-                      void act(async () => {
-                        await api(
-                          root + "/deliveries/" + d.id + "/replay",
-                          "POST",
-                          { afterAttempt: d.count },
-                        );
-                      })
-                    }
-                  >
-                    Replay delivery
-                  </button>
+                  <>
+                    <p>
+                      Replay destination: {d.recipient} · revision {d.revision}
+                      {d.revision !== d.currentRevision && (
+                        <strong>
+                          {" "}
+                          (previous destination, current revision{" "}
+                          {d.currentRevision})
+                        </strong>
+                      )}
+                    </p>
+                    <button
+                      disabled={
+                        busy || offline || !d.recipient || !d.currentRevision
+                      }
+                      onClick={() =>
+                        void act(async () => {
+                          if (
+                            d.revision !== d.currentRevision &&
+                            !window.confirm(
+                              `Send this payload to the previous destination ${d.recipient} (revision ${d.revision})?`,
+                            )
+                          )
+                            return;
+                          await mutate(
+                            root + "/deliveries/" + d.id + "/replay",
+                            "POST",
+                            {
+                              afterAttempt: d.count,
+                              expectedCurrentRevision: d.currentRevision,
+                            },
+                          );
+                        })
+                      }
+                    >
+                      Replay delivery
+                    </button>
+                  </>
                 )}
               </div>
             ))}
@@ -476,7 +544,7 @@ export function Workspace({
           >
             {org.name}
           </span>
-          {orgs.length > 1 && (
+          {(orgs.length > 1 || firstPage || morePages) && (
             <>
               <ChevronsUpDown
                 className="org-arrows sidebar-text"
@@ -493,6 +561,10 @@ export function Workspace({
                     {o.name}
                   </option>
                 ))}
+                {firstPage && (
+                  <option value="first">First organizations</option>
+                )}
+                {morePages && <option value="next">Next organizations</option>}
               </select>
             </>
           )}
@@ -794,7 +866,7 @@ export function Workspace({
           {view === "Events" && (
             <div className="columns">
               {activity()}
-              {(events.length > 0 || detail) && inspector()}
+              {(event || events.length > 0 || detail) && inspector()}
             </div>
           )}
           {view === "Inbox" && (
@@ -826,7 +898,11 @@ export function Workspace({
             </>
           )}
           {view === "API keys" && owner && (
-            <ApiKeys root={root} accountId={accountId} />
+            <ApiKeys
+              root={root}
+              accountId={accountId}
+              resetSession={resetSession}
+            />
           )}
           {view === "Team" && (
             <>
@@ -897,9 +973,13 @@ export function Workspace({
                         disabled={busy || offline}
                         onClick={() =>
                           void act(async () => {
-                            await api(root + "/endpoints/" + ep.id, "PATCH", {
-                              enabled: !ep.enabled,
-                            });
+                            await mutate(
+                              root + "/endpoints/" + ep.id,
+                              "PATCH",
+                              {
+                                enabled: !ep.enabled,
+                              },
+                            );
                           })
                         }
                       >
@@ -927,7 +1007,7 @@ export function Workspace({
                           const form = e.currentTarget;
                           const type = new FormData(form).get("type");
                           void act(async () => {
-                            await api(
+                            await mutate(
                               `${root}/endpoints/${ep.id}/subscriptions`,
                               "POST",
                               { type },
@@ -953,7 +1033,7 @@ export function Workspace({
                           disabled={busy || offline}
                           onClick={() =>
                             void act(async () => {
-                              const receipt = await api<Receipt>(
+                              const receipt = await mutate<Receipt>(
                                 `${root}/endpoints/${ep.id}/retire`,
                                 "POST",
                                 {},
@@ -974,7 +1054,10 @@ export function Workspace({
                 key={retirement?.id ?? "archive"}
                 root={root}
                 latest={retirement}
-                inspect={inspectEvent}
+                inspect={(id, selected) => {
+                  setRetirement(selected);
+                  inspectEvent(id);
+                }}
               />
             </section>
           )}

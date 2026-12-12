@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { closeSync, existsSync, openSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { checkDelivery } from "./delivery-fixture.mjs";
+import { fixtureEnvironment } from "./fixture-environment.mjs";
 import {
   composeArgs,
   projectPattern,
@@ -30,8 +31,7 @@ const project = recovery ? args[1] : `eventrelay-demo-${randomUUID()}`;
 const image = `${project}:local`;
 const secret = () => randomBytes(32).toString("hex");
 const env = {
-  ...process.env,
-  COMPOSE_DISABLE_ENV_FILE: "1",
+  ...fixtureEnvironment(),
   EVENTRELAY_APP_IMAGE: image,
   PGPORT: "0",
   PGDATABASE: "eventrelay",

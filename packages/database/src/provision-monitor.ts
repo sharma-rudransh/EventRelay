@@ -42,6 +42,10 @@ export async function provisionMonitor(db: Pool) {
           RAISE EXCEPTION 'Existing monitor login is not registered to this installation';
         END IF;
 
+        IF EXISTS (SELECT FROM pg_roles WHERE oid=login_id AND rolvaliduntil <= clock_timestamp()) THEN
+          RAISE EXCEPTION 'Monitor login has expired; ask the database administrator to renew validity';
+        END IF;
+
         -- Direct grants and ownership, including dependencies in other databases.
         IF EXISTS (SELECT FROM pg_roles WHERE oid=login_id AND
           (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolcanlogin))

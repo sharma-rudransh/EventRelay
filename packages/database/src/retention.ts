@@ -1,6 +1,32 @@
 import type { Pool } from "pg";
 import { transaction } from "./admission.ts";
 
+export async function retentionCycle(db: Pool, signal: AbortSignal) {
+  const deadline = performance.now() + 2000;
+  const totals = { batches: 0, examined: 0, eligible: 0, deleted: 0 };
+  while (
+    !signal.aborted &&
+    totals.batches < 6 &&
+    performance.now() < deadline
+  ) {
+    const batch = await retentionBatch(db, "apply");
+    totals.batches++;
+    totals.examined += batch.examined;
+    totals.eligible += batch.eligible;
+    totals.deleted += batch.deleted;
+    if (batch.examined < 50) break;
+  }
+  // Include locked rows in the lag signal; never scan the full history to count it.
+  const {
+    rows: [lag],
+  } = await db.query<{ due: number; oldestSeconds: number }>(`
+    SELECT count(*)::int AS due,
+      coalesce(floor(extract(epoch FROM statement_timestamp()-min(retention_check_at))),0)::float8 AS "oldestSeconds"
+    FROM (SELECT retention_check_at FROM events WHERE retention_check_at<=statement_timestamp()
+          ORDER BY retention_check_at,id LIMIT 10001) backlog`);
+  return { ...totals, ...lag };
+}
+
 export async function retentionBatch(db: Pool, mode: "preview" | "apply") {
   const apply = mode === "apply";
   return transaction(db, async (tx) => {

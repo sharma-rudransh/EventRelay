@@ -14,7 +14,7 @@ export function RetirementReceipt({
 }: {
   root: string;
   latest: Selected | null;
-  inspect: (event: string) => void;
+  inspect: (event: string, selected: Selected) => void;
 }) {
   const [selected, select] = useState(latest);
   const [page, setPage] = useState<Retired[] | null>(null);
@@ -70,7 +70,7 @@ export function RetirementReceipt({
                       <li key={item.id}>
                         <button
                           title={item.id}
-                          onClick={() => inspect(item.event)}
+                          onClick={() => inspect(item.event, selected)}
                         >
                           Inspect delivery {shortId(item.id)}
                         </button>

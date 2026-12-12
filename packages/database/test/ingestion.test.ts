@@ -89,6 +89,38 @@ function publish(key: string, tenant = org) {
   });
 }
 
+it("fits the controlled receiver exactly at the serialized UTF-8 limit", async () => {
+  await subscribe();
+  const type = "order.created";
+  const data = { price: 0.000001, note: "é" };
+  data.note += "a".repeat(
+    65536 - Buffer.byteLength(JSON.stringify({ type, data })),
+  );
+  expect(
+    (
+      await publishEvent(db, org, "limit", type, {
+        ...data,
+        note: data.note + "a",
+      })
+    ).status,
+  ).toBe(413);
+  expect((await publishEvent(db, org, "limit", type, data)).status).toBe(202);
+  const server = receiver.listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    await deliverOne(
+      db,
+      `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks`,
+      key,
+    );
+    expect((await db.query("SELECT state FROM deliveries")).rows).toEqual([
+      { state: "delivered" },
+    ]);
+  } finally {
+    server.close();
+  }
+});
+
 it("pins the recipient across retry and replay, then retires only outstanding work and keeps an exact receipt", async () => {
   const owner = randomUUID(),
     member = randomUUID();

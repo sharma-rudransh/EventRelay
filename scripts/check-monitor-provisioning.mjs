@@ -57,6 +57,11 @@ export async function checkMonitorProvisioning(env, compose) {
     );
     for (const [grant, revoke, reason] of [
       [
+        "ALTER ROLE eventrelay_queue_monitor VALID UNTIL '2000-01-01 UTC'",
+        "ALTER ROLE eventrelay_queue_monitor VALID UNTIL 'infinity'",
+        "Monitor login has expired",
+      ],
+      [
         "GRANT SELECT ON events TO eventrelay_queue_monitor",
         "REVOKE SELECT ON events FROM eventrelay_queue_monitor",
         "unexpected authority",

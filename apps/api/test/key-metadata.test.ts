@@ -10,6 +10,7 @@ it("only serializes public key metadata even if the repository row gains private
   const db = new Pool();
   const org = randomUUID();
   const user = randomUUID();
+  const after = randomUUID();
   const row = {
     id: randomUUID(),
     name: "order service",
@@ -27,6 +28,7 @@ it("only serializes public key metadata even if the repository row gains private
     );
     await request(app)
       .get(`/v1/organizations/${org}/keys`)
+      .query({ after })
       .expect("Cache-Control", "no-store")
       .expect(200, [
         {
@@ -37,7 +39,7 @@ it("only serializes public key metadata even if the repository row gains private
           revokedAt: null,
         },
       ]);
-    expect(list).toHaveBeenCalledWith(db, org, user);
+    expect(list).toHaveBeenCalledWith(db, org, user, after);
   } finally {
     list.mockRestore();
     await db.end();

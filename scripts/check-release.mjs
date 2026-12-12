@@ -10,6 +10,7 @@ import {
   setTimeout as delay,
 } from "node:timers/promises";
 import { benchmark } from "./measure-deliveries.mjs";
+import { fixtureEnvironment } from "./fixture-environment.mjs";
 import { checkApiDrain } from "./check-api-drain.mjs";
 import { checkMonitorProvisioning } from "./check-monitor-provisioning.mjs";
 import { checkRetentionLogin } from "./check-retention-login.mjs";
@@ -27,7 +28,7 @@ assert.ok(
 const project = "eventrelay-release-" + randomUUID();
 const secret = () => randomBytes(32).toString("hex");
 const env = {
-  ...process.env,
+  ...fixtureEnvironment(),
   COMPOSE_PROJECT_NAME: project,
   EVENTRELAY_APP_IMAGE: project + ":local",
   COMPOSE_FILE: "compose.yaml",

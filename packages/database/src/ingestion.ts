@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { deliveryBody, envelopeBytes } from "../../webhooks/envelope.ts";
 import {
   admissionTransaction,
   fitsPublishQueue,
@@ -9,6 +10,8 @@ import {
 export const mockEndpoint = "http://127.0.0.1:4000/webhooks";
 
 type PublishResult =
+  | { status: 413; id?: never; error: "invalid_request" }
+  | { status: 401; id?: never; error: "invalid_api_key" }
   | { status: 200 | 202; id: string; error?: never }
   | { status: 404; id?: never; error: "not_found" }
   | { status: 409; id?: never; error?: never }
@@ -86,11 +89,14 @@ export async function publishEvent(
   key: string,
   type: string,
   data: Record<string, unknown>,
-  session?: {
-    owner: string;
-    lab?: { endpoint: string; scenario: "retry_once" | "reject" };
-  },
+  authority?:
+    | { keyId: string }
+    | {
+        owner: string;
+        lab?: { endpoint: string; scenario: "retry_once" | "reject" };
+      },
 ): Promise<PublishResult> {
+  const session = authority && "owner" in authority ? authority : undefined;
   const lab = session?.lab;
   const args = [org, key, type, JSON.stringify(data)];
   async function settled(
@@ -116,6 +122,26 @@ export async function publishEvent(
         return { status: 404, error: "not_found" };
       const winner = await settled(tx);
       if (winner) return winner;
+      // Exponent notation can expand on the wire. Reserve the largest attempt
+      // number for lab replays, and preserve settled requests from older builds.
+      if (
+        deliveryBody(
+          type,
+          data,
+          lab ? { scenario: lab.scenario, attempt: 2147483647 } : undefined,
+        ).length > envelopeBytes
+      )
+        return { status: 413, error: "invalid_request" };
+      // The initial lookup precedes body parsing. Order new writes against
+      // revocation only now, without holding a key lock during client I/O.
+      if (authority && "keyId" in authority) {
+        const active = await tx.query(
+          `SELECT id FROM api_keys WHERE id=$1 AND organization_id=$2
+           AND scope='events:publish' AND revoked_at IS NULL FOR SHARE`,
+          [authority.keyId, org],
+        );
+        if (!active.rowCount) return { status: 401, error: "invalid_api_key" };
+      }
       const recent = await tx.query(
         "SELECT 1 FROM events WHERE organization_id=$1 AND created_at > statement_timestamp() - interval '1 minute' LIMIT $2",
         [org, tenantLimits.eventsPerMinute],

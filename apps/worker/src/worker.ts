@@ -9,6 +9,7 @@ import {
   dispatchAttempt,
 } from "../../../packages/database/src/deliveries.ts";
 import { mockEndpoint } from "../../../packages/database/src/ingestion.ts";
+import { deliveryBody } from "../../../packages/webhooks/envelope.ts";
 import {
   signedHeaders,
   signingKey,
@@ -72,14 +73,12 @@ export async function deliverOne(
     : "transport_unknown";
   if (!blockedDestination) {
     try {
-      const body = Buffer.from(
-        JSON.stringify({
-          type: claim.type,
-          data: claim.data,
-          ...(claim.lab_scenario && {
-            lab: { scenario: claim.lab_scenario, attempt: claim.attempt_count },
-          }),
-        }),
+      const body = deliveryBody(
+        claim.type,
+        claim.data,
+        claim.lab_scenario
+          ? { scenario: claim.lab_scenario, attempt: claim.attempt_count }
+          : undefined,
       );
       if (!demo && external) {
         const response = await postReceiver(

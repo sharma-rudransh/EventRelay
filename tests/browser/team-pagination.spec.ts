@@ -15,7 +15,13 @@ test("a roster change between pages restarts the listing; a busy removal keeps i
   );
   await page.route(`**${root}/dashboard`, (r) =>
     r.fulfill({
-      json: { events: [], endpoints: [], detail: null },
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        events: [],
+        endpoints: [],
+        detail: null,
+      },
     }),
   );
   await page.route(
