@@ -1,6 +1,7 @@
 # Local project instructions and private notes
 /AGENTS.md
 /.eventrelay/
+/graphify-out/
 
 # Environment files and local credentials
 .env
