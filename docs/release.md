@@ -31,6 +31,50 @@ The retirement receipt lists the deliveries canceled and those in flight **at th
 
 Each organization can keep up to 64 endpoint records in total, including paused and retired endpoints. The separate 16-subscription limit still applies to non-retired endpoints. At 64 records, creating another endpoint returns `409 endpoint_inventory_limit`. Retirement still works, but does not free an inventory slot or erase a receipt.
 
+## Roll back the worker login on a retained cluster
+
+Use this procedure only if a rollback would leave the restricted `eventrelay_worker` login unused, for example when returning to a worker that predates migration 022. Keep the migrated database, its grants and the `worker_login_identity` row. For a new cluster use [installation restore](installation-restore.md) instead. A password rotation between versions that both use the restricted login needs only the [normal upgrade procedure](../README.md#run-locally).
+
+### Before switching versions
+
+1. Confirm the Compose project, database volume and application version. Use the current checkout and image for maintenance. Block writes, stop automatic redeployments and stop retention [before taking a backup](event-retention.md#preview-enable-and-stop). Record pending delivery IDs, attempt counts and retry deadlines. The retry clock keeps running.
+2. Drain and stop the API and **all** workers, including replicas outside this Compose project. Keep `db` running. Do not run concurrent role changes or provisioning.
+
+   ```sh
+   docker compose --profile app stop api worker
+   docker compose --profile app build migrate
+   docker compose --profile app run --rm --no-deps provision-worker node packages/database/src/worker-login-maintenance.ts retire
+   ```
+
+3. Require a successful exit. The command checks the cluster, database and role identifiers and refuses unexpected role memberships. It commits `NOLOGIN PASSWORD NULL` before checking for remaining sessions. **An incomplete retirement can leave the login disabled while old connections still work.** Have the administrator check all databases in the cluster:
+
+   ```sql
+   SELECT datname, pid, backend_start, state
+   FROM pg_stat_activity WHERE usename = 'eventrelay_worker';
+   ```
+
+   Confirm each connection's owner and close it at the source. Rerun `retire` after draining. The command does not terminate sessions. If the role is missing or its identity differs, stop and investigate; do not create, drop or relabel roles to bypass the check.
+
+4. Remove the retired password from the deployment configuration. Keep the old installation fenced until the administrator has verified compatibility with the retained schema, active destination revisions, signing keys and receiver. Retiring a login does not establish application compatibility. If the older release requires incompatible schema or routing behavior, use a coordinated restore or forward fix. Handle the API, monitor and retention credentials separately.
+
+### Return to the restricted worker
+
+Stop the old services and block writes again. With the current checkout, the same database and a **fresh** independent 64-character hex `WORKER_DB_PASSWORD` in the installation environment, run:
+
+```sh
+docker compose --profile app build migrate
+docker compose --profile app run --rm --no-deps migrate
+docker compose --profile app run --rm --no-deps provision-worker node packages/database/src/worker-login-maintenance.ts reactivate
+```
+
+Reactivation requires the same registered role, no login, no password and no remaining worker sessions. It checks the expected privileges, schema and password expiry before committing `LOGIN` and the replacement password together. A failed check rolls the change back. If the response was lost, check `rolcanlogin` in `pg_roles` and review the role with the administrator before retrying. The command refuses an already active login. PostgreSQL cannot compare a replacement password with a cleared one; generate a new value.
+
+Start the [core services](../README.md#run-locally) with the matching receiver and signing configuration. Before reopening writes, confirm readiness and check a signed delivery at the receiver. Compare the original delivery IDs and attempts in the Inbox. Review expired deadlines and replay eligible dead letters as owner. Keep cleanup off through the rollback window.
+
+**Automated rehearsal:** With Node 24, installed dependencies and the local `postgres:18` image, run `npx --no-install vitest run tests/upgrade/worker-login.test.ts`. The tests use disposable clusters. They cover a populated upgrade, an intentionally open session, rejection of the old password, failed reactivation under privilege or schema drift, and a signed `503` followed by `200` on the same delivery after reactivation.
+
+**Compatibility checked:** In a separate local drill with PostgreSQL 18 and migrations through 024, the restricted worker started a signed delivery to the controlled receiver. After retirement, the pre-022 worker code from `b337f30` used the installation login to complete the retry. A second delivery crossed the same boundary in reverse after reactivation. Both recorded `503` then `200` under their original delivery IDs, with two distinct receiver receipts in total. This checked the workers' `deliverOne` paths, not an older Compose stack, API or external receiver.
+
 ## Upgrade and roll back migration 012
 
 If the source supports retention, [protect the rollback window](event-retention.md#preview-enable-and-stop): stop every cleanup process before taking the rollback snapshot and leave cleanup stopped until you no longer need to roll back to it. Stopping cleanup only at restore time is too late.

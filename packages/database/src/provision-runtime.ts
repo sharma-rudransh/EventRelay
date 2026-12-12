@@ -1,12 +1,46 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { transaction } from "./admission.ts";
+
+type Service = "api" | "worker" | "retention";
+
+// Migrations and login maintenance must agree on the installation that owns
+// this cluster-wide name. Only a normal first install may create a missing role.
+export async function lockRuntimeLogin(tx: PoolClient, service: Service) {
+  await tx.query("SET LOCAL search_path = pg_catalog");
+  await tx.query("SELECT pg_advisory_xact_lock(542301909)");
+  const role = `eventrelay_${service}`;
+  const {
+    rows: [identity],
+  } = await tx.query<{
+    role: number | null;
+    registered: boolean;
+  }>(`SELECT to_regrole('${role}')::oid AS role,
+    EXISTS (SELECT FROM public.${service}_login_identity WHERE
+      login_oid=to_regrole('${role}')::oid AND cluster_id=(SELECT system_identifier FROM pg_control_system())
+      AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())) AS registered`);
+  if (identity.role !== null && !identity.registered)
+    throw new Error(
+      `Existing ${service} login is not registered to this installation`,
+    );
+  return identity.role;
+}
+
+export async function loginRetired(tx: PoolClient, oid: number | null) {
+  const result = await tx.query(
+    `SELECT FROM pg_authid WHERE oid=$1 AND NOT rolcanlogin AND rolpassword IS NULL
+     AND NOT EXISTS (SELECT FROM pg_stat_activity WHERE usesysid=$1)`,
+    [oid],
+  );
+  return result.rowCount === 1;
+}
 
 // Only internal callers supply SQL identifiers. "*" means a whole
 // relation grant; otherwise the value lists the permitted column names.
 export async function provisionRuntime(
   db: Pool,
-  service: "api" | "worker" | "retention",
+  service: Service,
   grants: Record<string, Record<string, string>>,
+  operation: "provision" | "reactivate" = "provision",
 ) {
   const variable = `${service.toUpperCase()}_DB_PASSWORD`;
   const password = process.env[variable];
@@ -20,13 +54,15 @@ export async function provisionRuntime(
     );
   const role = `eventrelay_${service}`;
   await transaction(db, async (tx) => {
-    await tx.query("SET LOCAL search_path = pg_catalog");
-    await tx.query("SELECT pg_advisory_xact_lock(542301909)");
-    const identity = await tx.query(`SELECT to_regrole('${role}')::oid AS role,
-      EXISTS (SELECT FROM public.${service}_login_identity WHERE
-        login_oid=to_regrole('${role}')::oid AND cluster_id=(SELECT system_identifier FROM pg_control_system())
-        AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())) AS registered`);
-    if (identity.rows[0].role === null) {
+    const oid = await lockRuntimeLogin(tx, service);
+    if (operation === "reactivate") {
+      if (!(await loginRetired(tx, oid)))
+        throw new Error(
+          `Expected a retired ${service} login with no open sessions`,
+        );
+      // LOGIN, the authority checks and the new password commit together.
+      await tx.query(`ALTER ROLE ${role} LOGIN`);
+    } else if (oid === null) {
       await tx.query(`CREATE ROLE ${role} LOGIN NOINHERIT`);
       await tx.query(`INSERT INTO public.${service}_login_identity(cluster_id,database_oid,login_oid)
         SELECT system_identifier, (SELECT oid FROM pg_database WHERE datname=current_database()),
@@ -42,10 +78,6 @@ export async function provisionRuntime(
           `GRANT ${list.join(", ")} ON public."${table}" TO ${role}`,
         );
       }
-    } else if (!identity.rows[0].registered) {
-      throw new Error(
-        `Existing ${service} login is not registered to this installation`,
-      );
     }
 
     const unexpected = await tx.query(
@@ -56,7 +88,15 @@ export async function provisionRuntime(
         WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema')
       SELECT 1 FROM login w WHERE
         EXISTS (SELECT FROM pg_roles WHERE oid=w.id AND
-          (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolcanlogin))
+          (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR NOT rolcanlogin
+           OR rolvaliduntil <= clock_timestamp()))
+        OR EXISTS (SELECT FROM jsonb_each($1::jsonb) g(rel,perms)
+          LEFT JOIN relations r ON r.nspname='public' AND r.relname=g.rel
+          WHERE r.oid IS NULL OR r.relkind NOT IN ('r','p','v','m','f')
+            OR EXISTS (SELECT FROM jsonb_each_text(g.perms) p(priv,cols)
+              CROSS JOIN unnest(string_to_array(p.cols,',')) col(name)
+              WHERE col.name <> '*' AND NOT EXISTS (SELECT FROM pg_attribute a
+                WHERE a.attrelid=r.oid AND a.attname=col.name AND a.attnum>0 AND NOT a.attisdropped)))
         OR EXISTS (SELECT FROM pg_auth_members WHERE w.id IN (roleid,member))
         OR EXISTS (SELECT FROM pg_shdepend WHERE refclassid='pg_authid'::regclass AND refobjid=w.id
           AND NOT (deptype='a' AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database())

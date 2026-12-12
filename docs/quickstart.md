@@ -43,6 +43,17 @@ curl.exe -sS -i http://127.0.0.1:3000/v1/events -H "Authorization: Bearer $env:E
 
 Open **Events**, select that ID and inspect the delivery attempt for HTTP 200. If there are no deliveries, check the subscription type and whether it was enabled when the event was published. To use a different port, change the curl URL or set `EVENTRELAY_ORIGIN` for Node. On a timeout or `429`, retain the same payload and submission key; respect `Retry-After`. Generate a fresh key only for a distinct event.
 
+## Publish reliably after a business transaction
+
+If creating an order must also notify a receiver, a crash after saving the order but before calling EventRelay can lose the notification. Keep a small **outbox** in the publisher's own database:
+
+1. In the transaction that creates the order, insert a pending record containing the destination organization, a unique submission key (for example `order-42-created-v1`), event type and a snapshot of the data. Commit both writes together.
+2. After commit, have a background job read the pending record and call `POST /v1/events` using that organization's publish credential. Keep the credential separate from the outbox. Send the saved key and body even if the order has since changed.
+3. On `202` or `200`, save the returned event ID and mark the record accepted. If the job stops before saving the ID, retry the same submission. A `409` means the key and content disagree: stop and reconcile the record. For `429`, wait for `Retry-After`; for timeouts and server errors, back off between retries.
+4. Set a retry cutoff within the installation's [event retention window](event-retention.md). If the original event might already have been deleted, reconcile the order with the receiver before resending. A new delivery ID can produce a second effect.
+
+The outbox tracks acceptance by EventRelay. To check delivery, inspect the returned event ID and the receiver's receipt.
+
 ## Verify on the receiving side
 
 The [Node receiver](../examples/receiver.mjs) is an independent example using only Node's built-in modules. Run its HTTP contract check without Docker:
