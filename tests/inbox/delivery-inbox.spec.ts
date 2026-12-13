@@ -164,6 +164,21 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       name: /invoice.closed.*Next retry/,
     });
     await expect(retry).toContainText("HTTP 503");
+    // A distant retry should use the idle cadence, even in the inspector.
+    await db.query(
+      "UPDATE deliveries SET available_at=now()+interval '5 minutes' WHERE id=$1",
+      [id],
+    );
+    const selected = `${origin}${root}/dashboard?event=${eventId}`;
+    const firstPoll = member.waitForResponse(selected);
+    await retry.click();
+    const firstResponse = await firstPoll;
+    const secondResponse = await member.waitForResponse(selected);
+    expect(
+      secondResponse.request().timing().startTime -
+        firstResponse.request().timing().startTime,
+    ).toBeGreaterThanOrEqual(1900);
+    await member.getByRole("button", { name: "Back to results" }).click();
     // Keep deterministic control of which delivery is due, without waiting for backoff.
     await db.query(
       "UPDATE deliveries SET available_at=now()-interval '1 day' WHERE id=$1",

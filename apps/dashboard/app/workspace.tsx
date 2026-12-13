@@ -194,12 +194,15 @@ export function Workspace({
           setData(snapshot);
           setLoadedEvent(event);
           setOffline(false);
-          if (
-            snapshot.detail?.deliveries.some((d) =>
-              ["processing", "retry_wait", "pending"].includes(d.state),
-            )
-          )
-            interval = 250;
+          // Use the database's remaining wait, independent of browser clock skew.
+          for (const d of snapshot.detail?.deliveries ?? []) {
+            if (d.state === "pending" || d.state === "processing") {
+              interval = 250;
+              break;
+            }
+            if (d.state === "retry_wait")
+              interval = Math.min(interval, Math.max(250, d.retryInMs ?? 0));
+          }
         }
       } catch (e) {
         if (active) {

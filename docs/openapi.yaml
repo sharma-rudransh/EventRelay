@@ -295,6 +295,19 @@ paths:
       - $ref: "#/components/parameters/id"
     get:
       summary: Read delivery and replay history with an events:read key
+      description: |
+        The first page contains all deliveries with their latest 25 attempts each.
+        Follow each delivery's nextCursor independently to fetch older pages.
+        Each page is in ascending attempt order, with replays grouped by the attempt
+        they follow. New attempts do not shift older pages. Delivery state is live.
+      parameters:
+        - in: query
+          name: after
+          description: Pass one delivery's nextCursor from this event. Only that delivery is returned.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 47
       security:
         - BearerKey: []
       responses:
@@ -313,6 +326,12 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Delivery"
+        "400":
+          description: Malformed or repeated history cursor (invalid_cursor).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Status401"
         "403":
@@ -1760,6 +1779,7 @@ components:
         - nextAttemptAt
         - replays
         - attempts
+        - nextCursor
       properties:
         id:
           type: string
@@ -1773,8 +1793,13 @@ components:
           type: string
           format: date-time
           nullable: true
+        nextCursor:
+          type: string
+          nullable: true
+          description: Cursor for the preceding attempts on this delivery, or null at the oldest page.
         replays:
           type: array
+          maxItems: 25
           items:
             type: object
             required:
@@ -1788,6 +1813,7 @@ components:
                 format: date-time
         attempts:
           type: array
+          maxItems: 25
           items:
             $ref: "#/components/schemas/Attempt"
     Organization:
@@ -1859,6 +1885,10 @@ components:
         replayed:
           type: boolean
           description: An owner has replayed this delivery at least once.
+        retryInMs:
+          type: integer
+          minimum: 0
+          description: For retry_wait only, milliseconds until eligibility at the database snapshot, zero if due.
         retired: { type: boolean }
         revision: { type: integer }
         currentRevision: { type: integer }

@@ -649,6 +649,102 @@ it("publishes through a scoped key and exposes delivery history only to the tena
   ]);
 });
 
+it("pages a delivery's attempts with their replays across new writes and rechecks read access", async () => {
+  const org = await newOrg(owner);
+  const root = `/v1/organizations/${org}`;
+  for (let i = 0; i < 2; i++)
+    await client(owner)
+      .post(`${root}/endpoints`)
+      .set(header)
+      .send({ type: "invoice" })
+      .expect(201);
+  async function key(user: string, tenant: string, scope: string) {
+    const { body } = await client(user)
+      .post(`/v1/organizations/${tenant}/keys`)
+      .set(header)
+      .send({ name: "History test", scope })
+      .expect(201);
+    return { id: body.id, auth: { Authorization: "Bearer " + body.token } };
+  }
+  const reader = await key(owner, org, "events:read");
+  const publisher = await key(owner, org, "events:publish");
+  const foreign = await key(outsider, await newOrg(outsider), "events:read");
+  async function publish() {
+    const { body } = await request(app)
+      .post("/v1/events")
+      .set(publisher.auth)
+      .set("Idempotency-Key", randomUUID())
+      .send({ type: "invoice", data: {} })
+      .expect(202);
+    return `/v1/events/${body.id}/deliveries`;
+  }
+  const path = await publish();
+  const get = (after: string) => request(app).get(path).query({ after });
+  const initial = await request(app).get(path).set(reader.auth).expect(200);
+  const [first, sibling] = initial.body.deliveries;
+  async function append(from: number, to: number) {
+    await pool.query(
+      `INSERT INTO delivery_attempts(delivery_id,number,outcome,http_status,finished_at)
+       SELECT $1,n,'failed',410,now() FROM generate_series($2::int,$3::int) n`,
+      [first.id, from, to],
+    );
+    await pool.query(
+      `INSERT INTO delivery_replays(delivery_id,after_attempt)
+       SELECT $1,n FROM generate_series($2::int,$3::int) n`,
+      [first.id, from, to],
+    );
+    await pool.query(
+      "UPDATE deliveries SET attempt_count=$2,cycle_start=$2 WHERE id=$1",
+      [first.id, to],
+    );
+  }
+  await append(1, 75);
+  const latest = await request(app).get(path).set(reader.auth).expect(200);
+  expect(latest.body.deliveries[1]).toEqual(sibling);
+  const newest = latest.body.deliveries[0];
+  expect(newest.attempts).toHaveLength(25);
+  expect(newest.nextCursor).toEqual(expect.any(String));
+  await append(76, 78);
+  const older = await get(newest.nextCursor).set(reader.auth).expect(200);
+  expect(older.body.deliveries).toHaveLength(1);
+  const middle = older.body.deliveries[0];
+  const oldest = (await get(middle.nextCursor).set(reader.auth).expect(200))
+    .body.deliveries[0];
+  expect(oldest.nextCursor).toBeNull();
+  for (const [i, page] of [oldest, middle, newest].entries()) {
+    const numbers = Array.from({ length: 25 }, (_, n) => 25 * i + n + 1);
+    expect(page.id).toBe(first.id);
+    expect(page.attempts.map((a: { number: number }) => a.number)).toEqual(
+      numbers,
+    );
+    expect(
+      page.replays.map((r: { afterAttempt: number }) => r.afterAttempt),
+    ).toEqual(numbers);
+  }
+  const cursor = newest.nextCursor;
+  await get(cursor).set(publisher.auth).expect(403);
+  await get(cursor).set(foreign.auth).expect(404);
+  await request(app)
+    .get(await publish())
+    .query({ after: cursor })
+    .set(reader.auth)
+    .expect(404);
+  for (const after of [
+    "",
+    "bad",
+    `${first.id}:0`,
+    `${first.id}:2147483648`,
+    [cursor, cursor],
+  ]) {
+    await request(app).get(path).query({ after }).set(reader.auth).expect(400);
+  }
+  await client(owner)
+    .delete(`${root}/keys/${reader.id}`)
+    .set(header)
+    .expect(204);
+  await get(cursor).set(reader.auth).expect(401);
+});
+
 it("returns backpressure across a tenant's keys and admits a new event when the window clears", async () => {
   const org = await newOrg(owner);
   async function publisher() {

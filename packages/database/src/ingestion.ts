@@ -220,21 +220,73 @@ export async function publishEvent(
   );
 }
 
-export async function deliveryHistory(db: Pool, org: string, event: string) {
-  const result = await db.query<{ deliveries: unknown[] }>(
+const historyPageSize = 25;
+type HistoryRow = {
+  id: string;
+  endpointId: string;
+  state: string;
+  nextAttemptAt: string | null;
+  page: {
+    number: number;
+    startedAt: string;
+    finishedAt: string | null;
+    outcome: string | null;
+    httpStatus: number | null;
+    signingRevision?: number;
+    replayAt: string | null;
+  }[];
+};
+
+export async function deliveryHistory(
+  db: Pool,
+  org: string,
+  event: string,
+  cursor?: { delivery: string; before: number },
+) {
+  // Seek backwards within each delivery's primary key, with one lookahead.
+  // A replay belongs to the page of the attempt that authorized it.
+  const result = await db.query<{ deliveries: HistoryRow[] }>(
     `SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object(
-        'id', d.id, 'endpointId', d.endpoint_id, 'state', d.state,
-        'nextAttemptAt', CASE WHEN d.state = 'retry_wait' THEN d.available_at END,
-        'replays', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-          'afterAttempt', r.after_attempt, 'requestedAt', r.requested_at) ORDER BY r.after_attempt)
-          FROM delivery_replays r WHERE r.delivery_id = d.id), '[]'::jsonb),
-        'attempts', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-          'number', a.number, 'startedAt', a.started_at, 'finishedAt', a.finished_at,
-           'outcome', a.outcome, 'httpStatus', a.http_status) || jsonb_strip_nulls(jsonb_build_object('signingRevision',a.signing_revision)) ORDER BY a.number)
-          FROM delivery_attempts a WHERE a.delivery_id = d.id), '[]'::jsonb))
-        ORDER BY d.id) FROM deliveries d WHERE d.event_id = e.id), '[]'::jsonb) AS deliveries
-     FROM events e WHERE e.id = $2 AND e.organization_id = $1`,
-    [org, event],
+       'id', d.id, 'endpointId', d.endpoint_id, 'state', d.state,
+       'nextAttemptAt', CASE WHEN d.state = 'retry_wait' THEN d.available_at END,
+       'page', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+         'number', a.number, 'startedAt', a.started_at, 'finishedAt', a.finished_at,
+         'outcome', a.outcome, 'httpStatus', a.http_status,
+         'replayAt', (SELECT requested_at FROM delivery_replays
+           WHERE delivery_id=d.id AND after_attempt=a.number))
+         || jsonb_strip_nulls(jsonb_build_object('signingRevision',a.signing_revision))
+         ORDER BY a.number DESC)
+         FROM (SELECT number, started_at, finished_at, outcome, http_status, signing_revision
+           FROM delivery_attempts WHERE delivery_id=d.id AND number <= $4
+           ORDER BY number DESC LIMIT $5) a), '[]'::jsonb))
+       ORDER BY d.id) FROM deliveries d
+       WHERE d.event_id=e.id AND ($3::uuid IS NULL OR d.id=$3)), '[]'::jsonb) AS deliveries
+     FROM events e WHERE e.id=$2 AND e.organization_id=$1`,
+    [
+      org,
+      event,
+      cursor?.delivery ?? null,
+      cursor ? cursor.before - 1 : 2147483647,
+      historyPageSize + 1,
+    ],
   );
-  return result.rows.at(0);
+  const row = result.rows.at(0);
+  if (!row || (cursor && !row.deliveries.length)) return;
+  const deliveries = row.deliveries.map(({ page, ...delivery }) => {
+    const visible = page.slice(0, historyPageSize).reverse();
+    const nextCursor =
+      page.length > historyPageSize
+        ? `${delivery.id}:${visible[0].number}`
+        : null;
+    const replays = visible.flatMap(({ number, replayAt }) =>
+      replayAt ? [{ afterAttempt: number, requestedAt: replayAt }] : [],
+    );
+    return {
+      ...delivery,
+      attempts: visible.map(({ replayAt, ...attempt }) => attempt),
+      replays,
+      nextCursor,
+    };
+  });
+  return { deliveries };
 }

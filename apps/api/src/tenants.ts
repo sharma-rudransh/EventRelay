@@ -178,9 +178,30 @@ export function tenantRoutes(
     "/events/:id/deliveries",
     requireKey("events:read"),
     async (req, res) => {
+      const { after } = req.query;
+      let position;
+      if (after !== undefined) {
+        const [delivery, before, ...extra] =
+          typeof after === "string" ? after.split(":") : [];
+        if (
+          !uuid.test(delivery ?? "") ||
+          !/^[1-9]\d{0,9}$/.test(before ?? "") ||
+          Number(before) > 2147483647 ||
+          extra.length
+        ) {
+          res.status(400).json({ error: "invalid_cursor" });
+          return;
+        }
+        position = { delivery, before: Number(before) };
+      }
       const history =
         typeof req.params.id === "string" && uuid.test(req.params.id)
-          ? await deliveryHistory(db, res.locals.organizationId, req.params.id)
+          ? await deliveryHistory(
+              db,
+              res.locals.organizationId,
+              req.params.id,
+              position,
+            )
           : null;
       if (!history) {
         res.status(404).json({ error: "not_found" });
