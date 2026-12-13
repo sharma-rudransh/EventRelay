@@ -11,6 +11,7 @@ x-db-env: &db-env
 services:
   db:
     image: postgres:18
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${PGUSER:-eventrelay}
       POSTGRES_DB: ${PGDATABASE:-eventrelay}

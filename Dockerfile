@@ -6,7 +6,8 @@ COPY apps/dashboard/package.json apps/dashboard/
 COPY apps/api/package.json apps/api/
 COPY apps/mock-receiver/package.json apps/mock-receiver/
 COPY packages/database/package.json packages/database/
-RUN npm ci --ignore-scripts
+# The two stages download dependencies concurrently on a clean install.
+RUN npm ci --ignore-scripts --maxsockets=4
 COPY LICENSE ./
 COPY apps/dashboard ./apps/dashboard
 RUN npm run build:dashboard
@@ -17,7 +18,7 @@ COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/
 COPY apps/mock-receiver/package.json apps/mock-receiver/
 COPY packages/database/package.json packages/database/
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm ci --omit=dev --ignore-scripts --maxsockets=4
 COPY LICENSE ./
 COPY apps/api/src ./apps/api/src
 COPY apps/mock-receiver/src ./apps/mock-receiver/src

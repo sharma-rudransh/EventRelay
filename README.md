@@ -12,6 +12,19 @@ See the [delivery architecture](docs/architecture.md) for the path from publish 
 
 ## Run locally
 
+**Keep a local installation:** From a fresh checkout, use Node.js 24.20+ (24.x) and a running local Docker engine with Compose supporting `up --wait --wait-timeout`. Leave loopback ports 3000 and 55432 free. No host `npm ci` is needed. In a private terminal at the repository root, run:
+
+| Platform           | Command           |
+| ------------------ | ----------------- |
+| Windows PowerShell | `.\bootstrap.ps1` |
+| Linux or macOS     | `./bootstrap.sh`  |
+
+Enter your email, save the generated password in a password manager and type `saved`. Setup creates the first account privately. Registration stays closed. Sign in at <http://127.0.0.1:3000>, create an organization and [publish your first webhook](docs/quickstart.md#publish-on-a-stack-you-keep).
+
+Keep the generated `.env` private and [back it up with the installation](docs/installation-restore.md). Use `docker compose --profile app stop` to stop the stack. Rerun the same script in the same checkout to resume or retry setup. See [account setup and troubleshooting](docs/account-recovery.md#bootstrap-the-first-workspace) for interrupted runs. For upgrades, custom settings or a manually configured `.env`, use the instructions below.
+
+### Manual setup and development
+
 Use Node.js 24.20 or later in the 24.x line and its bundled npm. From the repository root, install the locked dependencies:
 
 ```powershell
@@ -107,7 +120,7 @@ The dashboard’s Content Security Policy allows same-origin scripts and the inl
 
 If the API logs `dashboard_csp_manifest_invalid` at startup, it could not load a valid dashboard policy. The API stays available, but browsers will block dashboard scripts until you restore a complete build and restart the API.
 
-Sign in with a demo account, or create one while signup is open. Create an organization. Open **Endpoints** and add a subscription such as `order.created`. Pausing a subscription excludes it from new deliveries. Previously queued deliveries keep their destination.
+Sign in with your bootstrap account, or create one while signup is open. Create an organization. Open **Endpoints** and add a subscription such as `order.created`. Pausing a subscription excludes it from new deliveries. Previously queued deliveries keep their destination.
 
 When registration is closed, the sign-in page shows a notice above the email field instead of a signup link. After sign-in, the dashboard offers **Create organization** only to accounts with no memberships. Existing members go straight to their workspace; the organization switcher appears for accounts with multiple memberships. Adding an existing user is an owner action through the API, not a self-service join flow.
 
