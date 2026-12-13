@@ -10,6 +10,8 @@ The API serves the dashboard files, `/api/auth/*`, and `/v1/*`. Forward the whol
 
 ## Configure the installation
 
+Review [who can read events and where copies remain](operator-privacy.md) before you open registration or connect a receiver.
+
 1. Choose a hostname that resolves to the proxy from the intended clients. Configure a certificate valid for that hostname and trusted by those clients. Use your existing certificate renewal process. Restrict access to the intended operators, including during first-owner signup.
 2. Follow [Run locally](../README.md#run-locally) for installation secrets and Compose startup. **Before starting the API**, set `BETTER_AUTH_URL=https://relay.example.org` in the installation `.env`, replacing the example with the exact browser origin (including any nondefault port). If the API is already running, apply the setting with `docker compose --profile app up -d --no-deps api` after provisioning. Leave the API and PostgreSQL port bindings on `127.0.0.1`. The proxy talks **HTTP** to the API's published host port (`API_PORT`, default `3000`).
 3. Configure the proxy to accept that hostname, preserve the request path, query, method, body and browser `Origin`, and relay `Set-Cookie` without rewriting it. Disable shared caching on this route. As an example, an existing nginx installation could use this server block; substitute your certificate files, hostname and API port:
