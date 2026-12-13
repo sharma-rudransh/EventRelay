@@ -123,7 +123,7 @@ npm run check:openapi
 npm run check:release -- 90
 ```
 
-The runner creates a dedicated Compose project, fresh credentials, loopback ports and an empty database. It builds the dashboard, applies all migrations, and fetches the dashboard and bundled font licenses. It then publishes an event, verifies idempotency, interrupts the test database with work queued and checks that the original worker completes the delivery after recovery. The reported recovery scenario duration includes setup, the outage and the final history read.
+The runner creates a dedicated Compose project, fresh credentials, loopback ports and an empty database. It builds the dashboard, applies all migrations, and fetches the dashboard, project license, dashboard dependency notices and font licenses. It then publishes an event, verifies idempotency, interrupts the test database with work queued and checks that the original worker completes the delivery after recovery. The reported recovery scenario duration includes setup, the outage and the final history read.
 
 On a cold start with the monitor secret missing, the runner starts the API and worker with their dependencies and waits for core health. It then starts the monitor separately, verifies that provisioning rejected the missing secret, and publishes an event that the worker delivers without the monitor. The runner tries a reserved-name collision and extra direct and PUBLIC grants, checks that rejected provisioning preserves the password, and verifies a valid rotation by logging in. With the credential restored it starts the monitor, then checks from that container that the login can read the metric and receives permission errors for tenant data and queue writes.
 

@@ -1,5 +1,6 @@
 {
   "name": "@eventrelay/database",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "dependencies": {
