@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { readFileSync } from "node:fs";
 
 const exec = promisify(execFile);
-export async function runK6(project, image, input, signal) {
+export async function runK6(project, image, input, signal, readLogs) {
   signal.throwIfAborted();
   // A create call can reach Docker even if the CLI never returns its ID.
   // Scope recovery to this invocation, not a potentially competing name.
@@ -30,6 +30,7 @@ export async function runK6(project, image, input, signal) {
         "--quiet",
         "--no-color",
         "--no-usage-report",
+        ...(readLogs ? ["--log-format=raw"] : []),
         "-",
       ],
       { encoding: "utf8", timeout: 30000 },
@@ -42,7 +43,8 @@ export async function runK6(project, image, input, signal) {
     // An interrupted Docker client can close its input early.
     result.child.stdin.on("error", () => {});
     result.child.stdin.end(input);
-    const { stdout } = await result;
+    const { stdout, stderr } = await result;
+    readLogs?.(stderr);
     return JSON.parse(stdout);
   } finally {
     // --rm covers normal exit. The attached CLI can die before k6 exits.

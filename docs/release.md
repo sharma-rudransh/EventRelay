@@ -163,6 +163,32 @@ Teardown takes the same lock as a recovery drill before removing any services or
 
 After skipped teardown, a forcibly killed runner, or a Docker outage, confirm **all drills for the printed project** have stopped. Inspect `docker ps -a --filter name=<project>` and the Compose resources for that exact project. Remove its `<project>-k6` container and `<project>-drill-lock` if present, then use `docker compose -p <project> --profile app down --volumes` and `docker image rm <project>:local` for that run only. Run Compose from the repository root with the usual local setup. Do not use the operator project name or a global prune.
 
+## Dashboard and publishing capacity
+
+Use the same local prerequisites as the release benchmark, with `grafana/k6:1.0.0` already available in Docker. This mode builds its own disposable Compose project and runs only the capacity workload. It checks the loopback ports, uses the normal API and worker logins and sends to the controlled receiver. It does not use an existing installation.
+
+```sh
+node scripts/check-release.mjs --capacity smoke
+```
+
+The smoke uses two dashboard readers, two publishers, one worker, a two-second dashboard warm-up and six seconds at one event per second overall. It checks correctness, not sustained capacity. CI runs the benchmark verifier tests without starting a capacity workload.
+
+**Local smoke, December 13, 2026:** Docker 29.10.1 reported 6 CPUs and 8,158,023,680 bytes of memory. The API used Node 24.23.0 with PostgreSQL 18.7 and k6 1.0.0. Setup took 1,577 ms. Both readers observed new deliveries across seven measured dashboard reads. All six publishes (47–49 JSON bytes) returned `202`, with zero `429`s. All six IDs matched first-attempt deliveries and receiver receipts. This small sample only verifies the workflow.
+
+For a separate five-minute measurement, specify **dashboard clients**, **total events per second** and **workers**, in that order. Allowed values are `1`, `10`, `25` or `50` clients, `0`, `1` or `5` events/s, and `1` or `3` workers. Each command builds a fresh fixture. Examples:
+
+```sh
+node scripts/check-release.mjs --capacity 1 0 1
+node scripts/check-release.mjs --capacity 10 1 1
+node scripts/check-release.mjs --capacity 25 5 3
+```
+
+- **Setup:** 200 organizations of 50 users. The runner creates separate Better Auth accounts and sessions for participating owners before the test, with at least two for isolation checks. Other users are synthetic rows without credentials. Public signup stays closed. Each participating team starts with 24 older events without deliveries, then adds one subscription. The first and last owners must be able to read their own dashboard and payload and receive `404` for the other team's. `seedMs` includes these checks.
+- **Readers:** Each k6 reader models one visible dashboard in a distinct organization. After each response it waits 250 ms for pending or processing deliveries, up to two seconds for scheduled retries, or two seconds when idle. It checks the viewer, event types, endpoint and absence of event bodies. Readers on publishing teams must see a new delivery. This measures HTTP polling on the Compose network, not browser rendering, internet latency, signup throughput or 10,000 simultaneous users.
+- **Publishers:** Steady runs start with ten seconds of dashboard warm-up, excluded from measured requests. Rate zero measures idle polling. Otherwise ten organizations take turns publishing small JSON events with sequence numbers, one delivery each. The first ten readers overlap these publishers when present. Publishing uses fixed time slots and normal admission limits. Missing a full slot aborts the run. A `429` is counted and fails the target, without a retry masking the shortfall.
+- **Results:** k6 reports client elapsed milliseconds for dashboard reads and accepted publishes, schedule lag, and the range of JSON body sizes in bytes. `acceptedPerSecond` divides successful responses by the scheduled measurement window. `elapsedSeconds` includes warm-up. PostgreSQL delivery latency runs from event creation through the successful attempt's finish, using nearest-rank percentiles. The runner samples oldest due age roughly once a second; three consecutive samples at or above five seconds stop the load. `drainMs` measures additional waiting after k6 exits, capped at 30 seconds.
+- **Pass criteria:** Match each returned event ID, sequence, tenant and idempotency key to exactly one successful HTTP 200 attempt and a matching receiver receipt. Missing work, duplicate attempts, incomplete clients and failed access checks fail the run. Steady runs require dashboard p95 below 500 ms and, when publishing, publish p95 below 500 ms and delivery p95 below five seconds. These are targets. This workload does not measure database pool checkout time, multiple subscriptions per event or outage recovery.
+
 ## Measured local runs
 
 On December 3, 2026, both runs used Docker Desktop Linux containers on Windows, an Intel Core i5-12450H host with 16 GiB RAM, Node 24.23 on the host, PostgreSQL 18, k6 1.0.0, one API and one controlled receiver. Each run started with three workers and an empty benchmark queue after the recovery check.
