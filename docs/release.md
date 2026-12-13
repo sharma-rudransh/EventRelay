@@ -189,6 +189,28 @@ node scripts/check-release.mjs --capacity 25 5 3
 - **Results:** k6 reports client elapsed milliseconds for dashboard reads and accepted publishes, schedule lag, and the range of JSON body sizes in bytes. `acceptedPerSecond` divides successful responses by the scheduled measurement window. `elapsedSeconds` includes warm-up. PostgreSQL delivery latency runs from event creation through the successful attempt's finish, using nearest-rank percentiles. The runner samples oldest due age roughly once a second; three consecutive samples at or above five seconds stop the load. `drainMs` measures additional waiting after k6 exits, capped at 30 seconds.
 - **Pass criteria:** Match each returned event ID, sequence, tenant and idempotency key to exactly one successful HTTP 200 attempt and a matching receiver receipt. Missing work, duplicate attempts, incomplete clients and failed access checks fail the run. Steady runs require dashboard p95 below 500 ms and, when publishing, publish p95 below 500 ms and delivery p95 below five seconds. These are targets. This workload does not measure database pool checkout time, multiple subscriptions per event or outage recovery.
 
+### Five-minute mixed workload
+
+On December 13, 2026, revision `13e6f71` passed all three latency targets in one local run:
+
+```sh
+node scripts/check-release.mjs --capacity 10 1 1
+```
+
+Ten signed-in k6 clients each polled a different organization's dashboard. The same ten organizations took turns publishing **one event per second in total** to one subscription each. The installation ran one API, one worker and the controlled receiver. Setup and access checks took 3.745 seconds for 10,000 user records across 200 organizations. The measured five minutes started after ten seconds of dashboard warm-up.
+
+| Operation      | Samples |       p50 |       p95 |       p99 | p95 target |
+| -------------- | ------: | --------: | --------: | --------: | ---------: |
+| Dashboard read |   1,510 |     11 ms |     19 ms |     30 ms |    <500 ms |
+| Publish        |     300 |     20 ms |  34.05 ms |  53.01 ms |    <500 ms |
+| Delivery       |     300 | 284.33 ms | 513.78 ms | 535.45 ms |  <5,000 ms |
+
+All 300 publishes returned `202`, with no `429` responses. Each accepted event ID matched a PostgreSQL delivery with one HTTP `200` attempt. The receiver's receipts matched all 300 delivery IDs and event types. Receipts do not independently record the event ID or payload sequence. All ten readers observed new deliveries, and the cross-organization access checks passed.
+
+Publish bodies were 47–51 bytes. The maximum publishing schedule lag was 8 ms. The highest sampled age of due work was 399 ms. After k6 exited, the runner took 5 ms to confirm that no deliveries were outstanding.
+
+The Windows host used an Intel Core i5-12450H. Docker Engine 29.10.1 reported 6 CPUs and 7.6 GiB of memory for Linux containers. The run used Compose 5.8.1, Node 24.23.0, PostgreSQL 18.7 and k6 1.0.0. This measures one offered workload on the local Compose network. It does not establish maximum throughput, concurrent use within one organization or performance on a hosted server.
+
 ## Measured local runs
 
 On December 3, 2026, both runs used Docker Desktop Linux containers on Windows, an Intel Core i5-12450H host with 16 GiB RAM, Node 24.23 on the host, PostgreSQL 18, k6 1.0.0, one API and one controlled receiver. Each run started with three workers and an empty benchmark queue after the recovery check.
