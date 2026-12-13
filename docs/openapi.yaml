@@ -75,7 +75,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "200":
-          description: Better Auth session response
+          $ref: "#/components/responses/SignedIn"
         "400":
           description: Signup is disabled or the request is invalid.
         "422":
@@ -112,7 +112,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "200":
-          description: Better Auth session response
+          $ref: "#/components/responses/SignedIn"
         "401":
           description: Invalid credentials.
         "429":
@@ -171,7 +171,23 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "200":
-          description: Better Auth session response
+          description: Current account and session metadata, or null without a valid session.
+          content:
+            application/json:
+              schema:
+                type: object
+                nullable: true
+                additionalProperties: false
+                required: [user, session]
+                properties:
+                  user: { $ref: "#/components/schemas/AccountIdentity" }
+                  session:
+                    type: object
+                    additionalProperties: false
+                    required: [id, expiresAt]
+                    properties:
+                      id: { type: string }
+                      expiresAt: { type: string, format: date-time }
         default:
           description: Authentication request failed
   /v1/events:
@@ -1362,14 +1378,38 @@ paths:
                   description: Required for a new replay to a historical destination. A stale revision returns 409. Omission asserts the original destination is still current. An accepted replay can still be confirmed.
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+  /v1/organizations/{org}/events/{id}/payload:
+    get:
+      summary: Read one retained event payload as a current organization member
+      security: [{ Session: [] }]
+      parameters:
+        - $ref: "#/components/parameters/org"
+        - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/ExpectedUser"
+      responses:
+        "200":
+          description: Event ID and original data. Not cached.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, data]
+                properties:
+                  id: { type: string, format: uuid }
+                  data: { type: object, additionalProperties: true }
+        "401": { $ref: "#/components/responses/Status401" }
+        "404": { $ref: "#/components/responses/Status404" }
+        "412": { description: Missing or mismatched expected account. }
+        "500": { $ref: "#/components/responses/InternalError" }
   /v1/organizations/{org}/dashboard:
     parameters:
       - $ref: "#/components/parameters/org"
     get:
       summary: Read the organization dashboard as a member
       description: >-
-        Any member can read the full payload for a selected event in this organization, including
-        events outside the latest 24.
+        Activity and delivery metadata only. Select an event outside the latest 24
+        with the event parameter. Use the separate payload endpoint for its data.
       security:
         - Session: []
       responses:
@@ -1476,6 +1516,16 @@ components:
         type: string
         format: uuid
   responses:
+    SignedIn:
+      description: Sets the session cookie. The response body contains only the account ID.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [user]
+            properties:
+              user: { $ref: "#/components/schemas/AccountIdentity" }
     InternalError:
       description: Unexpected API failure. Use the request ID to find the error in the API logs.
       headers:
@@ -1558,6 +1608,12 @@ components:
           schema:
             type: integer
   schemas:
+    AccountIdentity:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { type: string }
     Id:
       type: object
       required:
@@ -1877,10 +1933,10 @@ components:
                 }
         detail:
           type: object
+          additionalProperties: false
           required:
             - id
             - type
-            - data
             - lab_scenario
             - deliveries
           properties:
@@ -1889,9 +1945,6 @@ components:
               format: uuid
             type:
               type: string
-            data:
-              type: object
-              additionalProperties: true
             lab_scenario:
               type: string
               nullable: true

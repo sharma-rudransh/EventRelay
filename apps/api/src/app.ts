@@ -2,6 +2,7 @@ import express from "express";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { betterAuth } from "better-auth";
+import { createAuthMiddleware, isAPIError } from "better-auth/api";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import type { Pool } from "pg";
 import { tenantRoutes } from "./tenants.ts";
@@ -38,6 +39,34 @@ export function createApp(
     secret,
     emailAndPassword: { enabled: true, disableSignUp: !allowSignup },
     plugins: [revocableSignOut(logger)],
+    hooks: {
+      // Only project successful HTTP responses. The server-side session API
+      // and Better Auth's cookie and revocation logic need the original record.
+      after: createAuthMiddleware(async (ctx) => {
+        if (
+          !ctx.request ||
+          !["/sign-up/email", "/sign-in/email", "/get-session"].includes(
+            ctx.path,
+          )
+        )
+          return;
+        const result = ctx.context.returned;
+        if (!result || isAPIError(result)) return;
+        const record = result as {
+          user?: { id: string };
+          session?: { id: string; expiresAt: Date };
+        };
+        if (typeof record.user?.id !== "string")
+          throw ctx.error("INTERNAL_SERVER_ERROR");
+        const user = { id: record.user.id };
+        if (ctx.path === "/get-session") {
+          if (!record.session) throw ctx.error("INTERNAL_SERVER_ERROR");
+          const { id, expiresAt } = record.session;
+          return ctx.json({ user, session: { id, expiresAt } });
+        }
+        return ctx.json({ user });
+      }),
+    },
     advanced: { ipAddress: { ipAddressHeaders: [peerHeader] } },
     rateLimit: {
       enabled: true,

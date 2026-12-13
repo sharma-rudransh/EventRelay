@@ -44,7 +44,6 @@ export type Snapshot = {
   detail: {
     id: string;
     type: string;
-    data: unknown;
     lab_scenario: LabScenario | null;
     deliveries: Delivery[];
   } | null;
@@ -129,12 +128,14 @@ export async function inventory<T>(
   path: string,
   after = "",
   signal?: AbortSignal,
+  expectedUser?: string,
 ) {
   const response = await request(
     path + (after ? "?after=" + encodeURIComponent(after) : ""),
     "GET",
     undefined,
     signal,
+    expectedUser ? { expectedUser } : undefined,
   );
   return {
     userId: response.headers.get("X-EventRelay-User-ID"),

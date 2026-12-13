@@ -46,7 +46,7 @@ export function ApiKeys({
     }
   });
   const [rows, setRows] = useState<KeyMetadata[] | null>(null);
-  const [revision, setRevision] = useState(0);
+  const listing = useRef<AbortController | null>(null);
   const [after, setAfter] = useState("");
   const [next, setNext] = useState<string | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -91,32 +91,42 @@ export function ApiKeys({
     setIssued(null);
     setPending(null);
   }
+  const loadPage = useCallback(
+    (cursor: string) => {
+      if (!mounted.current) return;
+      listing.current?.abort();
+      const ctrl = new AbortController();
+      listing.current = ctrl;
+      setAfter(cursor);
+      setRows(null);
+      setLoadError(false);
+      setNext(null);
+      inventory<KeyMetadata>(
+        path,
+        cursor,
+        AbortSignal.any([ctrl.signal, AbortSignal.timeout(8000)]),
+      )
+        .then(({ list, next }) => {
+          if (!ctrl.signal.aborted) {
+            setRows(list);
+            setNext(next);
+          }
+        })
+        .catch((error) => {
+          if (ctrl.signal.aborted) return;
+          conceal();
+          if (error instanceof ApiError && [401, 404].includes(error.status))
+            void resetSession();
+          else setLoadError(true);
+        });
+    },
+    [path, conceal, resetSession],
+  );
   useEffect(() => {
-    const ctrl = new AbortController();
-    setRows(null);
-    setLoadError(false);
-    setNext(null);
-    inventory<KeyMetadata>(
-      path,
-      after,
-      AbortSignal.any([ctrl.signal, AbortSignal.timeout(8000)]),
-    )
-      .then(({ list, next }) => {
-        if (!ctrl.signal.aborted) {
-          setRows(list);
-          setNext(next);
-        }
-      })
-      .catch((error) => {
-        if (ctrl.signal.aborted) return;
-        conceal();
-        if (error instanceof ApiError && [401, 404].includes(error.status))
-          void resetSession();
-        else setLoadError(true);
-      });
-    return () => ctrl.abort();
-  }, [path, revision, after, conceal, resetSession]);
-  const refresh = () => setRevision((value) => value + 1);
+    loadPage("");
+    return () => listing.current?.abort();
+  }, [loadPage]);
+  const refresh = () => loadPage(after);
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (blocked || issued || !accountId) return;
@@ -155,6 +165,7 @@ export function ApiKeys({
       );
       // A delayed issuance can arrive before the next dashboard poll. Check
       // that the same account still owns this workspace before revealing it.
+      let verified = false;
       if (
         result.token &&
         mounted.current &&
@@ -162,9 +173,21 @@ export function ApiKeys({
         !document.hidden
       ) {
         try {
-          await api(path, "GET", undefined, undefined, {
-            expectedUser: accountId,
-          });
+          const page = await inventory<KeyMetadata>(
+            path,
+            "",
+            undefined,
+            accountId,
+          );
+          if (!mounted.current) return;
+          // This authorized read is also the freshest first page. Discard any
+          // pre-issuance page still in flight before replacing the list.
+          listing.current?.abort();
+          setAfter("");
+          setRows(page.list);
+          setNext(page.next);
+          setLoadError(false);
+          verified = true;
         } catch (error) {
           if (!mounted.current) return;
           if (
@@ -186,8 +209,7 @@ export function ApiKeys({
             ? result
             : { id: result.id },
         );
-      setAfter("");
-      refresh();
+      if (!verified) loadPage("");
     } catch (error) {
       if (
         error instanceof ApiError &&
@@ -385,12 +407,12 @@ export function ApiKeys({
           ))
         )}
         {after && (
-          <button disabled={busy} onClick={() => setAfter("")}>
+          <button disabled={busy} onClick={() => loadPage("")}>
             Newest keys
           </button>
         )}
         {next && (
-          <button disabled={busy} onClick={() => setAfter(next)}>
+          <button disabled={busy} onClick={() => loadPage(next)}>
             Older keys
           </button>
         )}

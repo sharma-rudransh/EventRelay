@@ -152,9 +152,14 @@ it("lets users sharing a peer revoke only their own sessions without a shared qu
     const phone = request.agent(url);
     const tablet = request.agent(url);
     const login = "/api/auth/sign-in/email";
-    const {
-      body: { token },
-    } = await phone.post(login).send(credentials).expect(200);
+    await phone.post(login).send(credentials).expect(200);
+    const current = await laptop.get("/api/auth/get-session").expect(200);
+    // Only an explicit session-management request needs revocation tokens.
+    const sessions = await laptop.get("/api/auth/list-sessions").expect(200);
+    expect(sessions.body).toHaveLength(2);
+    const { token } = sessions.body.find(
+      (s: { id: string }) => s.id !== current.body.session.id,
+    );
     expect(typeof token).toBe("string");
     await tablet.post(login).send(credentials).expect(200);
 
@@ -220,7 +225,7 @@ it("throttles one peer while another can still sign in to the existing account",
       .send(existing)
       .expect(429);
     expect(Number(limited.headers["x-retry-after"])).toBeGreaterThan(0);
-    await second
+    const login = await second
       .post(path)
       .set(headers)
       .set("Origin", origin)
@@ -228,7 +233,11 @@ it("throttles one peer while another can still sign in to the existing account",
       .send(existing)
       .expect(200);
     const session = await second.get("/api/auth/get-session").expect(200);
-    expect(session.body.user.email).toBe(existing.email);
+    const { rows } = await pool.query('SELECT id FROM "user" WHERE email=$1', [
+      existing.email,
+    ]);
+    expect(login.body.user.id).toBe(rows[0].id);
+    expect(session.body.user.id).toBe(rows[0].id);
   } finally {
     await new Promise<void>((resolve) => v6.close(() => resolve()));
   }

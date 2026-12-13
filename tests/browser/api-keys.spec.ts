@@ -238,6 +238,7 @@ test("owner can save a token once; revisiting or refreshing only shows metadata"
     revokedAt: null as string | null,
   };
   let created = false;
+  let postCreationReads = 0;
   await page.route("**/v1/organizations", (route) =>
     route.fulfill({
       headers: { "X-EventRelay-User-ID": "owner" },
@@ -256,6 +257,7 @@ test("owner can save a token once; revisiting or refreshing only shows metadata"
     }),
   );
   await page.route(`**/${org}/keys`, (route) => {
+    if (created) postCreationReads++;
     return route.fulfill({ json: created ? [row] : [] });
   });
   await page.route(`**/${org}/key-requests/*`, (route) => {
@@ -283,6 +285,8 @@ test("owner can save a token once; revisiting or refreshing only shows metadata"
   await page.getByRole("button", { name: "Create key", exact: true }).click();
   const secret = page.getByLabel("New API key");
   await expect(secret).toHaveValue(token);
+  await expect(page.getByText(row.name, { exact: true })).toBeVisible();
+  expect(postCreationReads).toBe(1);
   await expect(
     page.getByRole("region", { name: "Organization keys" }),
   ).not.toContainText(token);

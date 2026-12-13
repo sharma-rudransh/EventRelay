@@ -116,6 +116,11 @@ it("preserves sessions, tenant authorization and publish keys when upgrading fro
         .set("Cookie", owner)
         .expect(200);
       await request(app)
+        .get(`${base}/events/${initial.body.id}/payload`)
+        .set("Cookie", owner)
+        .set("X-EventRelay-Expected-User", user)
+        .expect(200, { id: initial.body.id, data: {} });
+      await request(app)
         .get(base + "/dashboard")
         .set("Cookie", outsider)
         .expect(404);
