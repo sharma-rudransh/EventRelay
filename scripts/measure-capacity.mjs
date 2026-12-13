@@ -153,8 +153,11 @@ async function seed(db, env, config, signal) {
   return { readers: people.slice(0, config.dashboards), publishers };
 }
 
-async function load(db, project, input, signal) {
+export async function load(db, project, input, signal, generate = runK6) {
   const ledger = [];
+  // Normal generator exit cancels only the polling delay. An outstanding
+  // query can still raise the peak or fail the run during shutdown.
+  const finished = new AbortController();
   const stop = new AbortController();
   const active = AbortSignal.any([
     signal,
@@ -164,20 +167,25 @@ async function load(db, project, input, signal) {
   let maxDueAgeMs = 0;
   async function monitor() {
     let consecutive = 0;
-    while (!active.aborted) {
+    while (!active.aborted && !finished.signal.aborted) {
       const { rows } = await db.query("SELECT age_ms FROM queue_due_metric");
       const age = rows[0]?.age_ms ?? 0;
       maxDueAgeMs = Math.max(age, maxDueAgeMs);
       consecutive = age >= 5000 ? consecutive + 1 : 0;
       if (consecutive >= 3) throw Error("Sustained queue delay; stopping load");
-      await delay(1000, undefined, { signal: active });
+      try {
+        await delay(1000, undefined, { signal: finished.signal });
+      } catch (error) {
+        if (!finished.signal.aborted) throw error;
+      }
     }
   }
   const watch = monitor().catch((error) => {
     if (!active.aborted) stop.abort(error);
   });
+  let summary;
   try {
-    const summary = await runK6(project, image, input, active, (logs) => {
+    summary = await generate(project, image, input, active, (logs) => {
       for (const line of logs.split(/\r?\n/)) {
         if (line.startsWith("accepted:"))
           ledger.push(...JSON.parse(line.slice(9)));
@@ -187,12 +195,12 @@ async function load(db, project, input, signal) {
       active.throwIfAborted();
       throw Error("Capacity generator failed; no capacity result");
     });
-    active.throwIfAborted();
-    return { summary, ledger, maxDueAgeMs };
   } finally {
-    stop.abort();
+    finished.abort();
     await watch;
   }
+  active.throwIfAborted();
+  return { summary, ledger, maxDueAgeMs };
 }
 
 async function reconcile(db, compose, publishers, ledger, signal) {
@@ -357,6 +365,8 @@ async function measure(env, compose, config, signal) {
     max: 2,
     connectionTimeoutMillis: 5000,
     statement_timeout: 10000,
+    // The server deadline cannot interrupt a stalled socket on the host.
+    query_timeout: 12000,
   });
   try {
     const runtime = {

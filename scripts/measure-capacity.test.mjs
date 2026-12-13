@@ -1,10 +1,47 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   capacityRun,
+  load,
   meetsTarget,
   verifyDeliveries,
 } from "./measure-capacity.mjs";
+
+test("a queue sample still in flight at generator exit counts toward peak age", async () => {
+  const db = {
+    async query() {
+      await nextTurn();
+      return { rows: [{ age_ms: 4200 }] };
+    },
+  };
+  const result = await load(
+    db,
+    "test",
+    "",
+    new AbortController().signal,
+    async () => ({}),
+  );
+  assert.equal(result.maxDueAgeMs, 4200);
+});
+
+test("a third overdue sample arriving after generator exit fails the run", async () => {
+  const exit = Promise.withResolvers();
+  let samples = 0;
+  const db = {
+    async query() {
+      if (++samples === 3) {
+        exit.resolve({});
+        await nextTurn();
+      }
+      return { rows: [{ age_ms: 5000 }] };
+    },
+  };
+  await assert.rejects(
+    load(db, "test", "", AbortSignal.timeout(10000), () => exit.promise),
+    /Sustained queue delay/,
+  );
+});
 
 test("invalid or incomplete capacity profiles never start a Compose workload", () => {
   for (const args of [
