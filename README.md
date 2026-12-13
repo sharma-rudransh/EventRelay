@@ -6,6 +6,8 @@ EventRelay is a webhook delivery platform in development. Its API accepts tenant
 
 **Self-hosted HTTPS:** To serve the dashboard and API behind a same-host TLS proxy, follow the [HTTPS installation and delivery check](docs/self-hosted-https.md). The API and PostgreSQL host ports stay on loopback.
 
+**Before inviting a team:** Every member can read the organization's full event payloads, including older events. Review [operator privacy and data handling](docs/operator-privacy.md) before granting access or sending real data.
+
 See the [delivery architecture](docs/architecture.md) for the path from publish to receipt, what survives a restart and where duplicate effects must be prevented.
 
 ## Run locally
