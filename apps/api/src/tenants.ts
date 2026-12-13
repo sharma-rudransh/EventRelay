@@ -15,6 +15,7 @@ import {
 } from "../../../packages/database/src/memberships.ts";
 import {
   dashboard,
+  eventPayload,
   setEndpointEnabled,
 } from "../../../packages/database/src/dashboard.ts";
 import { replayDelivery } from "../../../packages/database/src/deliveries.ts";
@@ -472,6 +473,21 @@ export function tenantRoutes(
       error: status === 404 ? "not_found" : "replay_state_conflict",
     });
   });
+  router.get(
+    "/organizations/:org/events/:id/payload",
+    requireExpectedUser,
+    async (req, res) => {
+      const { org, id } = req.params;
+      const payload = uuid.test(id)
+        ? await eventPayload(db, org, res.locals.userId, id)
+        : undefined;
+      if (!payload) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.json(payload);
+    },
+  );
   router.get("/organizations/:org/dashboard", async (req, res) => {
     const selected = req.query.event;
     if (

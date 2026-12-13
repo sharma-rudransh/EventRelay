@@ -105,7 +105,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       org,
       randomUUID(),
       "invoice.closed",
-      {},
+      { note: "Historical invoice" },
     );
     await db.query(
       "UPDATE events SET created_at=now()-interval '1 day' WHERE id=$1",
@@ -122,7 +122,15 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     ).rows;
     for (let i = 0; i < 25; i++)
       expect(
-        (await publishEvent(db, org, randomUUID(), "invoice.new", {})).status,
+        (
+          await publishEvent(
+            db,
+            org,
+            randomUUID(),
+            "invoice.new",
+            i === 24 ? { note: "x".repeat(32768) } : {},
+          )
+        ).status,
       ).toBe(202);
     const recent = await (
       await page.request.get(origin + root + "/dashboard")
@@ -131,9 +139,21 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     expect(recent.events.map((e: { id: string }) => e.id)).not.toContain(
       eventId,
     );
+    let payloadReads = 0;
+    member.on("request", (request) => {
+      if (request.url().endsWith("/payload")) payloadReads++;
+    });
     await member.goto(origin);
     const select = member.getByRole("combobox", { name: "Organization" });
     await select.selectOption(org);
+    await member.getByRole("button", { name: "Team", exact: true }).click();
+    for (let i = 0; i < 4; i++) {
+      const poll = await member.waitForResponse(origin + root + "/dashboard");
+      const snapshot = await poll.json();
+      expect(snapshot.detail.type).toBe("invoice.new");
+      expect(snapshot.detail).not.toHaveProperty("data");
+      expect((await poll.body()).length).toBeLessThan(32768);
+    }
     await member.getByRole("button", { name: "Inbox", exact: true }).click();
     const search = member.getByRole("button", { name: "Search", exact: true });
     await member
@@ -168,6 +188,31 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       (await memberSnapshot.json()).detail.deliveries[0].recipient,
     ).toBeNull();
     await expect(member.locator(".delivery")).toContainText(id.slice(0, 8));
+    expect(payloadReads).toBe(0);
+    const disclosure = member.getByText("Event payload", { exact: true });
+    // Make the session eligible for renewal. Even a late payload response
+    // must be incapable of changing the browser's shared session cookie.
+    const eligible = await db.query(
+      `UPDATE session SET "expiresAt"=now()+interval '1 hour' WHERE "userId"=$1`,
+      [user.id],
+    );
+    expect(eligible.rowCount).toBe(1);
+    const responseReceived = member.waitForResponse(
+      `${origin}${root}/events/${eventId}/payload`,
+    );
+    await disclosure.click();
+    expect(await (await responseReceived).headerValue("set-cookie")).toBeNull();
+    const content = member
+      .locator("pre")
+      .filter({ hasText: "Historical invoice" });
+    await expect(content).toBeVisible();
+    await member.waitForResponse(`${origin}${root}/dashboard?event=${eventId}`);
+    expect(payloadReads).toBe(1);
+    await disclosure.click();
+    await expect(content).toHaveCount(0);
+    await disclosure.click();
+    await expect(content).toBeVisible();
+    expect(payloadReads).toBe(2);
     await expect(
       member.getByRole("button", { name: "Replay delivery" }),
     ).toHaveCount(0);
@@ -180,6 +225,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       ).status(),
     ).toBe(404);
     await select.selectOption(other);
+    await expect(content).toHaveCount(0);
     await member.getByRole("button", { name: "Inbox", exact: true }).click();
     await expect(
       member.getByText("No deliveries match these filters."),

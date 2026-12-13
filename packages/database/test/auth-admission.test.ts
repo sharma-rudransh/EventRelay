@@ -152,9 +152,35 @@ it("lets users sharing a peer revoke only their own sessions without a shared qu
     const phone = request.agent(url);
     const tablet = request.agent(url);
     const login = "/api/auth/sign-in/email";
-    const {
-      body: { token },
-    } = await phone.post(login).send(credentials).expect(200);
+    await phone.post(login).send(credentials).expect(200);
+    const current = await laptop.get("/api/auth/get-session").expect(200);
+    // Only an explicit session-management request needs revocation tokens.
+    const list = "/api/auth/list-sessions";
+    await request(app).get(list).expect(401);
+    const neighborSessions = await neighbor.get(list).expect(200);
+    expect(neighborSessions.body).toHaveLength(1);
+    const sessions = await laptop.get(list).expect(200);
+    expect(sessions.body).toHaveLength(2);
+    // The fixture allows one request. A different session and network peer
+    // for the same account must still share that account's budget.
+    const limited = await phone.get(list).expect(429);
+    expect(Number(limited.headers["x-retry-after"])).toBeGreaterThan(0);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+    try {
+      await phone.get(list).expect(200);
+      // A session can still be valid for ordinary reads but too old for
+      // discovery. The account limiter must preserve Better Auth's check.
+      await pool.query(
+        `UPDATE session SET "createdAt"=now()-interval '25 hours' WHERE id=$1`,
+        [neighborSessions.body[0].id],
+      );
+      await neighbor.get(list).expect(403);
+    } finally {
+      clock.mockRestore();
+    }
+    const { token } = sessions.body.find(
+      (s: { id: string }) => s.id !== current.body.session.id,
+    );
     expect(typeof token).toBe("string");
     await tablet.post(login).send(credentials).expect(200);
 
@@ -220,7 +246,7 @@ it("throttles one peer while another can still sign in to the existing account",
       .send(existing)
       .expect(429);
     expect(Number(limited.headers["x-retry-after"])).toBeGreaterThan(0);
-    await second
+    const login = await second
       .post(path)
       .set(headers)
       .set("Origin", origin)
@@ -228,7 +254,11 @@ it("throttles one peer while another can still sign in to the existing account",
       .send(existing)
       .expect(200);
     const session = await second.get("/api/auth/get-session").expect(200);
-    expect(session.body.user.email).toBe(existing.email);
+    const { rows } = await pool.query('SELECT id FROM "user" WHERE email=$1', [
+      existing.email,
+    ]);
+    expect(login.body.user.id).toBe(rows[0].id);
+    expect(session.body.user.id).toBe(rows[0].id);
   } finally {
     await new Promise<void>((resolve) => v6.close(() => resolve()));
   }

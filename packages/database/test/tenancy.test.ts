@@ -44,6 +44,8 @@ async function register() {
     .send({ email, password, name: "Integration test" })
     .expect(200);
   const id: string = signup.body.user.id;
+  expect(Object.keys(signup.body)).toEqual(["user"]);
+  expect(Object.keys(signup.body.user)).toEqual(["id"]);
   accounts.set(id, agent);
   return { id, email, password, agent };
 }
@@ -114,10 +116,28 @@ it("limits the dashboard to the newest 24 tenant events and resolves selected de
   const expected = [newest, ...ordered.slice(0, 23)];
   const latest = await client(owner).get(path).expect(200);
   expect(latest.body.events.map((e: { id: string }) => e.id)).toEqual(expected);
-  expect(latest.body.detail).toMatchObject({
-    id: newest,
-    data: { latest: true },
-  });
+  expect(latest.body.detail.id).toBe(newest);
+  expect(latest.body.detail).not.toHaveProperty("data");
+  const payload = (id: string) =>
+    `/v1/organizations/${org}/events/${id}/payload`;
+  await client(null).get(payload(newest)).expect(401);
+  await client(owner).get(payload(newest)).expect(412);
+  await client(owner).get(payload(newest)).set(actorHeader, member).expect(412);
+  await client(owner)
+    .get(payload(newest))
+    .set(actorHeader, owner)
+    .expect("Cache-Control", "no-store")
+    .expect(200, { id: newest, data: { latest: true } });
+  await client(otherOwner)
+    .get(payload(newest))
+    .set(actorHeader, otherOwner)
+    .expect(404, { error: "not_found" });
+  for (const id of [foreign, randomUUID(), "invalid"]) {
+    await client(owner)
+      .get(payload(id))
+      .set(actorHeader, owner)
+      .expect(404, { error: "not_found" });
+  }
 
   const older = ordered[25];
   const selected = await client(owner)
@@ -126,6 +146,11 @@ it("limits the dashboard to the newest 24 tenant events and resolves selected de
     .expect(200);
   expect(selected.body.events).toEqual(latest.body.events);
   expect(selected.body.detail.id).toBe(older);
+  expect(selected.body.detail).not.toHaveProperty("data");
+  await client(owner)
+    .get(payload(older))
+    .set(actorHeader, owner)
+    .expect(200, { id: older, data: {} });
   const crossTenant = await client(owner)
     .get(path)
     .query({ event: foreign })
@@ -150,10 +175,14 @@ it("signs in with a password and invalidates the old cookie on sign-out", async 
     .send({ email, password })
     .expect(200);
   const cookies: string[] = login.get("Set-Cookie") ?? [];
+  expect(Object.keys(login.body)).toEqual(["user"]);
+  expect(login.body.user).toEqual({ id });
   expect(cookies.some((cookie) => cookie.includes("HttpOnly"))).toBe(true);
   const replay = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
   const session = await agent.get("/api/auth/get-session").expect(200);
-  expect(session.body.user.id).toBe(id);
+  expect(Object.keys(session.body).sort()).toEqual(["session", "user"]);
+  expect(session.body.user).toEqual({ id });
+  expect(Object.keys(session.body.session).sort()).toEqual(["expiresAt", "id"]);
   await agent.get("/v1/organizations").expect(200);
   await agent
     .post("/api/auth/sign-out")
@@ -161,6 +190,9 @@ it("signs in with a password and invalidates the old cookie on sign-out", async 
     .send({})
     .expect(200);
   await agent.get("/v1/organizations").expect(401);
+  expect(
+    (await agent.get("/api/auth/get-session").expect(200)).body,
+  ).toBeNull();
   await request(app).get("/v1/organizations").set("Cookie", replay).expect(401);
 });
 
@@ -175,9 +207,11 @@ it("requires a session and an explicit same-origin request header for administra
     .expect(401);
 });
 
-it("renews interactive sessions but not dashboard polling, with a seven-day ceiling", async () => {
+it("keeps dashboard and payload reads cookie-free while allowing bounded interactive renewal", async () => {
   const { agent, id } = ownerAccount;
   const org = await newOrg(id);
+  const event = await saveEvent(pool, org, "inspection", { order: 42 });
+  const payload = `/v1/organizations/${org}/events/${event}/payload`;
   await pool.query(
     `UPDATE session SET "expiresAt" = now() + interval '1 hour' WHERE "userId" = $1`,
     [id],
@@ -186,6 +220,25 @@ it("renews interactive sessions but not dashboard polling, with a seven-day ceil
     .get(`/v1/organizations/${org}/dashboard`)
     .expect(200);
   expect(poll.get("Set-Cookie")).toBeUndefined();
+  // A delayed read must not replace a newer tab's cookie, even on refusal.
+  for (const response of [
+    await agent.get(payload).set(actorHeader, member).expect(412),
+    await agent
+      .get(payload)
+      .set(actorHeader, id)
+      .expect(200, {
+        id: event,
+        data: { order: 42 },
+      }),
+    await agent.get(`${payload}/`).set(actorHeader, id).expect(200),
+    await agent
+      .get(payload.replace(event, randomUUID()))
+      .set(actorHeader, id)
+      .expect(404),
+  ]) {
+    expect(response.get("Set-Cookie")).toBeUndefined();
+  }
+  // Renewal must still be due on the next interactive request.
   const renewed = await agent.get("/v1/organizations").expect(200);
   const cookies = renewed.get("Set-Cookie") ?? [];
   expect(
@@ -214,6 +267,11 @@ it("rejects a cookie for a session whose server-side expiry has passed", async (
     'UPDATE session SET "expiresAt" = now() - interval \'1 second\' WHERE "userId" = $1',
     [id],
   );
+  const expired = await agent
+    .get(`/v1/organizations/${randomUUID()}/events/${randomUUID()}/payload`)
+    .set(actorHeader, id)
+    .expect(401);
+  expect(expired.get("Set-Cookie")).toBeUndefined();
   await agent.get("/v1/organizations").expect(401);
 });
 
@@ -866,7 +924,13 @@ it("offboards only the selected membership and audits committed changes without 
   await client(member)
     .get(root + "/dashboard")
     .expect(200);
+  const readPayload = () =>
+    client(member)
+      .get(`${root}/events/${event}/payload`)
+      .set(actorHeader, member);
+  await readPayload().expect(200, { id: event, data: {} });
   await remove(owner).expect(204);
+  await readPayload().expect(404);
   await client(member)
     .get(root + "/dashboard")
     .expect(404);

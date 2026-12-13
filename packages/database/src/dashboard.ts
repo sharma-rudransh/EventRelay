@@ -33,6 +33,21 @@ export async function setEndpointEnabled(
   });
 }
 
+export async function eventPayload(
+  db: Pool,
+  org: string,
+  user: string,
+  event: string,
+) {
+  const result = await db.query<{ id: string; data: Record<string, unknown> }>(
+    `SELECT e.id,e.data FROM events e
+     JOIN memberships m ON m.organization_id=e.organization_id
+     WHERE e.organization_id=$1 AND m.user_id=$2 AND e.id=$3`,
+    [org, user, event],
+  );
+  return result.rows.at(0);
+}
+
 // Keep ORDER BY and LIMIT inside the tenant lookup so the recency index can stop at 24.
 export async function dashboard(
   db: Pool,
@@ -56,7 +71,7 @@ export async function dashboard(
         count(*) FILTER (WHERE d.state IN ('pending','retry_wait','processing'))::int AS active
       FROM recent r LEFT JOIN deliveries d ON d.event_id=r.id GROUP BY r.id,r.type,r.created_at
     ), inspected AS (
-      SELECT e.* FROM events e JOIN member ON e.organization_id=member.org
+      SELECT e.id,e.type,e.lab_scenario FROM events e JOIN member ON e.organization_id=member.org
       WHERE e.id=COALESCE($3::uuid,(SELECT id FROM recent ORDER BY created_at DESC,id DESC LIMIT 1))
     )
     SELECT $2::text AS "viewerId", member.role AS "viewerRole",
@@ -71,7 +86,7 @@ export async function dashboard(
         CROSS JOIN LATERAL (SELECT array_agg(s.event_type ORDER BY s.event_type) AS types FROM subscriptions s
           WHERE s.organization_id=e.organization_id AND s.endpoint_id=e.id) sub
         WHERE e.organization_id=member.org AND e.retired_at IS NULL AND types IS NOT NULL),'[]') AS endpoints,
-      (SELECT jsonb_build_object('id',i.id,'type',i.type,'data',i.data,'lab_scenario',i.lab_scenario,'deliveries',COALESCE((
+      (SELECT jsonb_build_object('id',i.id,'type',i.type,'lab_scenario',i.lab_scenario,'deliveries',COALESCE((
         SELECT jsonb_agg(jsonb_build_object('id',d.id,'state',d.state,'endpoint',d.endpoint_id,'count',d.attempt_count,
           'retired',ep.retired_at IS NOT NULL,'revision',d.destination_revision,
           'currentRevision',ep.current_revision,'recipient',CASE WHEN member.role='owner' THEN

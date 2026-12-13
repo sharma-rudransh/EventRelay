@@ -5,6 +5,7 @@ import { ApiKeys } from "./api-keys";
 import { AccountId } from "./account-id";
 import { TeamRoster } from "./team-roster";
 import { DeliveryInbox } from "./delivery-inbox";
+import { EventPayload } from "./event-payload";
 import { RetirementReceipt, type Receipt } from "./retirement-receipt";
 import { SendEvent, type SubmissionRecovery } from "./send-event";
 import {
@@ -463,10 +464,15 @@ export function Workspace({
                 )}
               </div>
             ))}
-            <details>
-              <summary>Event payload</summary>
-              <pre>{JSON.stringify(detail.data, null, 2)}</pre>
-            </details>
+            {accountId && !offline && !signingOut && (
+              <EventPayload
+                key={detail.id}
+                root={root}
+                eventId={detail.id}
+                accountId={accountId}
+                resetSession={resetSession}
+              />
+            )}
           </>
         )}
       </section>
