@@ -20,11 +20,17 @@ import {
 } from "./check-worker-recovery.mjs";
 
 const httpsOnly = process.argv[2] === "--https";
+const capacity = process.argv[2] === "--capacity";
 const count = Number(process.argv[2] ?? 90);
 assert.ok(
-  httpsOnly || (Number.isInteger(count) && count >= 3 && count <= 10000),
+  httpsOnly ||
+    capacity ||
+    (Number.isInteger(count) && count >= 3 && count <= 10000),
   "Use 3 to 10000 events",
 );
+const capacityRun = capacity
+  ? (await import("./measure-capacity.mjs")).capacityRun(process.argv.slice(3))
+  : null;
 const project = "eventrelay-release-" + randomUUID();
 const secret = () => randomBytes(32).toString("hex");
 const env = {
@@ -41,7 +47,7 @@ const env = {
   RETENTION_DB_PASSWORD: "",
   QUEUE_MONITOR_PASSWORD: secret(),
   BETTER_AUTH_SECRET: secret(),
-  EVENTRELAY_ALLOW_SIGNUP: "true",
+  EVENTRELAY_ALLOW_SIGNUP: capacity ? "false" : "true",
   WEBHOOK_SIGNING_KEY: secret(),
 };
 // Compose needs the public API origin before it starts Better Auth.
@@ -79,7 +85,12 @@ console.log("Release check using disposable Compose project", project);
 // Build the image used for the teardown lock before creating stack resources.
 compose(["build", "migrate"]);
 try {
-  if (httpsOnly) {
+  if (capacityRun) {
+    const interrupt = () => controller.abort();
+    process.on("SIGINT", interrupt);
+    process.on("SIGTERM", interrupt);
+    summary = await capacityRun(env, compose, controller.signal);
+  } else if (httpsOnly) {
     const { checkHttpsInstallation } =
       await import("./check-https-installation.mjs");
     await checkHttpsInstallation(env, compose);
