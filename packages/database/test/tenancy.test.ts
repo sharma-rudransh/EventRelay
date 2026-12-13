@@ -207,9 +207,11 @@ it("requires a session and an explicit same-origin request header for administra
     .expect(401);
 });
 
-it("renews interactive sessions but not dashboard polling, with a seven-day ceiling", async () => {
+it("keeps dashboard and payload reads cookie-free while allowing bounded interactive renewal", async () => {
   const { agent, id } = ownerAccount;
   const org = await newOrg(id);
+  const event = await saveEvent(pool, org, "inspection", { order: 42 });
+  const payload = `/v1/organizations/${org}/events/${event}/payload`;
   await pool.query(
     `UPDATE session SET "expiresAt" = now() + interval '1 hour' WHERE "userId" = $1`,
     [id],
@@ -218,6 +220,25 @@ it("renews interactive sessions but not dashboard polling, with a seven-day ceil
     .get(`/v1/organizations/${org}/dashboard`)
     .expect(200);
   expect(poll.get("Set-Cookie")).toBeUndefined();
+  // A delayed read must not replace a newer tab's cookie, even on refusal.
+  for (const response of [
+    await agent.get(payload).set(actorHeader, member).expect(412),
+    await agent
+      .get(payload)
+      .set(actorHeader, id)
+      .expect(200, {
+        id: event,
+        data: { order: 42 },
+      }),
+    await agent.get(`${payload}/`).set(actorHeader, id).expect(200),
+    await agent
+      .get(payload.replace(event, randomUUID()))
+      .set(actorHeader, id)
+      .expect(404),
+  ]) {
+    expect(response.get("Set-Cookie")).toBeUndefined();
+  }
+  // Renewal must still be due on the next interactive request.
   const renewed = await agent.get("/v1/organizations").expect(200);
   const cookies = renewed.get("Set-Cookie") ?? [];
   expect(
@@ -246,6 +267,11 @@ it("rejects a cookie for a session whose server-side expiry has passed", async (
     'UPDATE session SET "expiresAt" = now() - interval \'1 second\' WHERE "userId" = $1',
     [id],
   );
+  const expired = await agent
+    .get(`/v1/organizations/${randomUUID()}/events/${randomUUID()}/payload`)
+    .set(actorHeader, id)
+    .expect(401);
+  expect(expired.get("Set-Cookie")).toBeUndefined();
   await agent.get("/v1/organizations").expect(401);
 });
 

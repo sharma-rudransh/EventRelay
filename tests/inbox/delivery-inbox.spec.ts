@@ -190,7 +190,18 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     await expect(member.locator(".delivery")).toContainText(id.slice(0, 8));
     expect(payloadReads).toBe(0);
     const disclosure = member.getByText("Event payload", { exact: true });
+    // Make the session eligible for renewal. Even a late payload response
+    // must be incapable of changing the browser's shared session cookie.
+    const eligible = await db.query(
+      `UPDATE session SET "expiresAt"=now()+interval '1 hour' WHERE "userId"=$1`,
+      [user.id],
+    );
+    expect(eligible.rowCount).toBe(1);
+    const responseReceived = member.waitForResponse(
+      `${origin}${root}/events/${eventId}/payload`,
+    );
     await disclosure.click();
+    expect(await (await responseReceived).headerValue("set-cookie")).toBeNull();
     const content = member
       .locator("pre")
       .filter({ hasText: "Historical invoice" });

@@ -11,6 +11,7 @@ import type { Logger } from "pino";
 import { readinessProbe } from "./readiness.ts";
 import { browserHeaders, dashboardHeaders } from "./browser-security.ts";
 import { revocableSignOut } from "./sign-out.ts";
+import { sessionListLimit } from "./session-list-limit.ts";
 
 export function createApp(
   database: Pool,
@@ -40,6 +41,7 @@ export function createApp(
     emailAndPassword: { enabled: true, disableSignUp: !allowSignup },
     plugins: [revocableSignOut(logger)],
     hooks: {
+      before: sessionListLimit(),
       // Only project successful HTTP responses. The server-side session API
       // and Better Auth's cookie and revocation logic need the original record.
       after: createAuthMiddleware(async (ctx) => {
@@ -75,6 +77,8 @@ export function createApp(
         "/sign-in/email": { max: 5, window: 60 },
         "/sign-up/email": { max: 5, window: 300 },
         "/sign-out": false,
+        // Discovery for targeted revocation has its own per-account limit.
+        "/list-sessions": false,
         "/revoke-session": false,
         "/revoke-other-sessions": false,
         "/revoke-sessions": false,
@@ -183,13 +187,20 @@ export function createApp(
   app.use(
     "/v1",
     tenantRoutes(database, async (req, res) => {
+      // A delayed inspector response must neither replace a newer sign-in
+      // nor clear it when the original session has expired.
+      const readOnly = /\/(?:dashboard|events\/[^/]+\/payload)\/?$/i.test(
+        req.path,
+      );
       const { headers, response: session } = await auth.api.getSession({
         headers: fromNodeHeaders(req.headers),
-        query: { disableRefresh: /\/dashboard\/?$/i.test(req.path) },
+        query: { disableRefresh: readOnly },
         returnHeaders: true,
       });
-      for (const cookie of headers.getSetCookie())
-        res.append("Set-Cookie", cookie);
+      if (!readOnly) {
+        for (const cookie of headers.getSetCookie())
+          res.append("Set-Cookie", cookie);
+      }
       return session?.user.id ?? null;
     }),
     apiErrorHandler(logger, "/v1"),

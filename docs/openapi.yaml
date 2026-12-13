@@ -1381,6 +1381,7 @@ paths:
   /v1/organizations/{org}/events/{id}/payload:
     get:
       summary: Read one retained event payload as a current organization member
+      description: Does not renew the session or send Set-Cookie, including on refusal.
       security: [{ Session: [] }]
       parameters:
         - $ref: "#/components/parameters/org"
@@ -1410,6 +1411,7 @@ paths:
       description: >-
         Activity and delivery metadata only. Select an event outside the latest 24
         with the event parameter. Use the separate payload endpoint for its data.
+        This read does not renew the session or send Set-Cookie.
       security:
         - Session: []
       responses:

@@ -155,8 +155,29 @@ it("lets users sharing a peer revoke only their own sessions without a shared qu
     await phone.post(login).send(credentials).expect(200);
     const current = await laptop.get("/api/auth/get-session").expect(200);
     // Only an explicit session-management request needs revocation tokens.
-    const sessions = await laptop.get("/api/auth/list-sessions").expect(200);
+    const list = "/api/auth/list-sessions";
+    await request(app).get(list).expect(401);
+    const neighborSessions = await neighbor.get(list).expect(200);
+    expect(neighborSessions.body).toHaveLength(1);
+    const sessions = await laptop.get(list).expect(200);
     expect(sessions.body).toHaveLength(2);
+    // The fixture allows one request. A different session and network peer
+    // for the same account must still share that account's budget.
+    const limited = await phone.get(list).expect(429);
+    expect(Number(limited.headers["x-retry-after"])).toBeGreaterThan(0);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+    try {
+      await phone.get(list).expect(200);
+      // A session can still be valid for ordinary reads but too old for
+      // discovery. The account limiter must preserve Better Auth's check.
+      await pool.query(
+        `UPDATE session SET "createdAt"=now()-interval '25 hours' WHERE id=$1`,
+        [neighborSessions.body[0].id],
+      );
+      await neighbor.get(list).expect(403);
+    } finally {
+      clock.mockRestore();
+    }
     const { token } = sessions.body.find(
       (s: { id: string }) => s.id !== current.body.session.id,
     );
