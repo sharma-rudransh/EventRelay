@@ -1,6 +1,112 @@
 import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
+test("one-time secrets expire, stay hidden after disconnect or failed sign-out and cannot arrive late", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const id = randomUUID();
+  const started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let verification = 0;
+  await page.route("**/v1/organizations", (r) =>
+    r.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [{ id: "shop", name: "Shop", role: "owner" }],
+    }),
+  );
+  await page.route("**/shop/dashboard*", (r) =>
+    r.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        events: [],
+        detail: null,
+        endpoints: [],
+      },
+    }),
+  );
+  await page.route("**/shop/key-requests/*", (r) =>
+    r.fulfill({ status: 201, json: { id, token: "synthetic-one-time-key" } }),
+  );
+  await page.route("**/shop/keys", async (r) => {
+    if (r.request().headers()["x-eventrelay-expected-user"]) {
+      verification++;
+      if (verification === 4) {
+        started.resolve();
+        await release.promise;
+      }
+      if (verification === 5) return r.abort();
+    }
+    return r.fulfill({ json: [] });
+  });
+  await page.route("**/api/auth/sign-out", (r) =>
+    r.fulfill({ status: 503, json: { error: "sign_out_failed" } }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "API keys", exact: true }).click();
+  const secret = page.getByLabel("New API key");
+  const issue = async () => {
+    await page.getByLabel("Key name").fill("Fixture");
+    await page.getByRole("button", { name: "Create key", exact: true }).click();
+  };
+  const hidden = async () => {
+    await expect(page.getByText(/Key identified:/)).toContainText(id);
+    await expect(secret).toHaveCount(0);
+    await page.getByRole("button", { name: "Dismiss result" }).click();
+  };
+  await issue();
+  await expect(secret).toBeVisible();
+  await page.clock.fastForward(61000);
+  await hidden();
+  await issue();
+  await expect(secret).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByText("sign out failed")).toBeVisible();
+  await hidden();
+  await issue();
+  await expect(secret).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await hidden();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await issue();
+  await started.promise;
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  release.resolve();
+  await hidden();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await issue();
+  await expect(
+    page.getByText(/Key created. Account verification failed/),
+  ).toBeVisible();
+  await hidden();
+
+  // The initial request never reached the API. An ID-only retry may return
+  // a fresh token after reconnecting, but must still suppress that token.
+  await page.route("**/shop/key-requests/*", (r) => r.abort(), { times: 1 });
+  await issue();
+  await expect(page.getByText(/Could not confirm key creation/)).toBeVisible();
+  await page.route("**/shop/dashboard*", (r) => r.fulfill({ status: 503 }), {
+    times: 1,
+  });
+  await page.clock.fastForward(3000);
+  await expect(page.getByText(/Retrying now shows only/)).toBeVisible();
+  const retryStarted = Promise.withResolvers<void>(),
+    finish = Promise.withResolvers<void>();
+  await page.route("**/shop/key-requests/*", async (r) => {
+    retryStarted.resolve();
+    await finish.promise;
+    await r.fulfill({ status: 201, json: { id, token: "synthetic-late-key" } });
+  });
+  await page.getByRole("button", { name: "Retry key request" }).click();
+  await retryStarted.promise;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  finish.resolve();
+  await hidden();
+  expect(verification).toBe(5);
+});
+
 test("a same-workspace account switch removes the previous owner's token without an action", async ({
   page,
   context,

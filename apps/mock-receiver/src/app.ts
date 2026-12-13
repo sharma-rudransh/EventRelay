@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { receiverReceipts } from "./receipts.ts";
 
 const eventSchema = z.object({
+  control: z.enum(["receiver-activation", "signing-sample"]).optional(),
   type: z.string().trim().min(1).max(128),
   data: z.record(z.string(), z.unknown()),
   lab: z
@@ -62,6 +63,10 @@ export function createReceiver(key: Buffer, db: DatabaseSync) {
       const event = eventSchema.safeParse(envelope);
       if (!event.success) {
         res.status(400).json({ error: "invalid_event" });
+        return;
+      }
+      if (event.data.control) {
+        res.sendStatus(204);
         return;
       }
       const id = req.get("x-eventrelay-delivery-id")!.toLowerCase();

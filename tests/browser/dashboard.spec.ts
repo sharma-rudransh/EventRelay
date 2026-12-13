@@ -13,6 +13,107 @@ declare global {
 }
 const headers = { "X-EventRelay-Request": "1" };
 const password = () => randomUUID() + randomUUID();
+test("a lost endpoint creation response reuses its request ID after reload", async ({
+  page,
+}) => {
+  const ids: string[] = [];
+  await page.route("**/v1/organizations", (r) =>
+    r.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [{ id: "shop", name: "Shop", role: "owner" }],
+    }),
+  );
+  await page.route("**/shop/dashboard*", (r) =>
+    r.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        events: [],
+        detail: null,
+        endpoints: [],
+      },
+    }),
+  );
+  await page.route("**/shop/endpoints", (r) => {
+    ids.push(r.request().headers()["idempotency-key"]);
+    expect(r.request().postDataJSON()).toEqual({
+      type: "invoices",
+      setup: "https",
+    });
+    return ids.length === 1
+      ? r.abort()
+      : r.fulfill({ json: { id: randomUUID() } });
+  });
+  await page.goto("/");
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", { name: "Endpoints", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Event type", exact: true })
+      .fill("invoices");
+    await page
+      .getByRole("combobox", { name: "Receiver" })
+      .selectOption("https");
+    await page
+      .getByRole("button", { name: "Add endpoint", exact: true })
+      .click();
+    if (!i) {
+      await expect(page.getByText(/Creation unconfirmed/)).toBeVisible();
+      await page.reload();
+    }
+  }
+  await expect(
+    page.getByRole("textbox", { name: "Event type", exact: true }),
+  ).toHaveValue("");
+  expect(ids[0]).toBeTruthy();
+  expect(ids).toEqual([ids[0], ids[0]]);
+});
+test("an open subscription form does not silently follow a receiver cutover", async ({
+  page,
+}) => {
+  let revision = 2;
+  await page.route("**/v1/organizations", (r) =>
+    r.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [{ id: "orders", name: "Orders", role: "owner" }],
+    }),
+  );
+  await page.route("**/orders/dashboard*", (r) =>
+    r.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        events: [],
+        detail: null,
+        endpoints: [
+          {
+            id: "orders",
+            type: "orders",
+            enabled: false,
+            revision,
+            recipient: "example.test",
+            verifiedDestination: true,
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Endpoints", exact: true }).click();
+  const manage = page.getByRole("button", { name: "Manage endpoint orders" });
+  await manage.click();
+  await page.getByLabel("Additional event type").fill("payments");
+  revision = 3;
+  await expect(page.getByText(/Destination changed/)).toBeVisible();
+  const subscribe = page.getByRole("button", {
+    name: "Subscribe",
+    exact: true,
+  });
+  await expect(subscribe).toBeDisabled();
+  await manage.click();
+  await manage.click();
+  await expect(subscribe).toBeEnabled();
+  await expect(page.getByLabel("Additional event type")).toHaveValue("");
+});
 for (const populated of [false, true])
   test(`expired receipt returns to the original endpoint with ${populated ? "populated" : "empty"} history`, async ({
     page,

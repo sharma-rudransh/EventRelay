@@ -46,13 +46,73 @@ it("serializes final inventory slots, preserves recovery and pages tenant invent
     const a = await register(),
       b = await register(),
       c = await register();
-    const race = await Promise.all([a.create(), a.create()]);
-    expect(race.map((r) => r.status).sort()).toEqual([201, 409]);
+    const requestId = randomUUID();
+    await a.agent
+      .post(root)
+      .set("X-EventRelay-Request", "1")
+      .set("Idempotency-Key", requestId)
+      .send({ name: "Workspace" })
+      .expect(412);
+    const create = (name = "Workspace") =>
+      a.agent
+        .post(root)
+        .set(a.headers)
+        .set("Idempotency-Key", requestId)
+        .send({ name });
+    const race = await Promise.all([create(), create()]);
+    expect(race.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(race[0].body.id).toBe(race[1].body.id);
+    await create("Other").expect(409, { error: "idempotency_conflict" });
+    await a.create().expect(409, { error: "organization_limit" });
     expect(
       (await Promise.all([b.create(), c.create()])).map((r) => r.status).sort(),
     ).toEqual([201, 409]);
     const org = race.find((r) => r.status === 201)!.body.id;
     const path = `${root}/${org}`;
+    const add = (id: string, setup?: "https") =>
+      a.agent
+        .post(path + "/endpoints")
+        .set(a.headers)
+        .set("Idempotency-Key", id)
+        .send({ type: "order", setup });
+    const attempts = await Promise.all([add(requestId), add(requestId)]);
+    expect(attempts.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(attempts[0].body).toEqual(attempts[1].body);
+    await b.agent
+      .post(path + "/endpoints")
+      .set(a.headers)
+      .set("Idempotency-Key", requestId)
+      .send({ type: "order" })
+      .expect(412);
+    await b.agent
+      .post(path + "/endpoints")
+      .set(b.headers)
+      .set("Idempotency-Key", requestId)
+      .send({ type: "order" })
+      .expect(404);
+    await add(requestId, "https").expect(409, {
+      error: "idempotency_conflict",
+    });
+    await add(randomUUID()).expect(201);
+    await db.query(
+      "SELECT create_receiver($1,'http://127.0.0.1:4000/webhooks','other') FROM generate_series(1,14)",
+      [org],
+    );
+    await add(randomUUID()).expect(409);
+    await add(requestId).expect(200, attempts[0].body);
+    const event = await a.agent
+      .post(path + "/events")
+      .set(a.headers)
+      .set("Idempotency-Key", randomUUID())
+      .send({ type: "order", data: {} })
+      .expect(202);
+    expect(
+      (
+        await db.query("SELECT id FROM deliveries WHERE event_id=$1", [
+          event.body.id,
+        ])
+      ).rowCount,
+    ).toBe(2);
     const issue = (id: string) =>
       a.agent
         .put(`${path}/key-requests/${id}`)
@@ -98,4 +158,4 @@ it("serializes final inventory slots, preserves recovery and pages tenant invent
     await admin.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
     await admin.end();
   }
-});
+}, 30000);

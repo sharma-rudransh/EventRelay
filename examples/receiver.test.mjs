@@ -52,6 +52,15 @@ test("receiver accepts worker signatures once and rejects tampered or stale deli
       204,
     );
     assert.equal(db.prepare("SELECT count(*) AS n FROM inbox").get().n, 0);
+    const sample = Buffer.from(
+      '{"control":"signing-sample","type":"eventrelay.signing.test","data":{}}',
+    );
+    assert.equal(await post(headers, sample), 401);
+    assert.equal(
+      await post(signedHeaders(key, delivery, event, sample), sample),
+      204,
+    );
+    assert.equal(db.prepare("SELECT count(*) AS n FROM inbox").get().n, 0);
     assert.equal(await post(headers), 200);
     assert.equal(await post(headers), 200);
     assert.deepEqual(
@@ -69,6 +78,24 @@ test("receiver accepts worker signatures once and rejects tampered or stale deli
     assert.equal(
       db.prepare("SELECT count(*) AS n FROM inbox WHERE event_type=?").get(type)
         .n,
+      1,
+    );
+    const ordinarySample = Buffer.from(
+      '{"type":"eventrelay.signing.test","data":{"control":"signing-sample"}}',
+    );
+    assert.equal(
+      await post(
+        signedHeaders(key, randomUUID(), event, ordinarySample),
+        ordinarySample,
+      ),
+      200,
+    );
+    assert.equal(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM inbox WHERE event_type='eventrelay.signing.test'",
+        )
+        .get().n,
       1,
     );
   } finally {

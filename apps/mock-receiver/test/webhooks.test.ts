@@ -47,6 +47,32 @@ function send(id: string, event: string, body: string) {
     .send(body);
 }
 
+it("authenticates control messages without recording business receipts", async () => {
+  const id = randomUUID(),
+    event = randomUUID();
+  const type = "eventrelay.signing.test";
+  for (const control of ["receiver-activation", "signing-sample"]) {
+    const body = JSON.stringify({ control, type, data: {} });
+    await request(app)
+      .post("/webhooks")
+      .type("json")
+      .set(headers("{}"))
+      .send(body)
+      .expect(401);
+    await send(id, event, body).expect(204);
+  }
+  const receipt = db.prepare(
+    "SELECT event_type FROM receipts WHERE delivery_id=?",
+  );
+  expect(receipt.get(id)).toBeUndefined();
+  await send(
+    id,
+    event,
+    JSON.stringify({ type, data: { control: "signing-sample" } }),
+  ).expect(200);
+  expect(receipt.get(id)).toEqual({ event_type: type });
+});
+
 it("deduplicates overlapping requests by delivery, not event", async () => {
   const id = randomUUID(),
     event = randomUUID();

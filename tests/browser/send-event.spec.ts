@@ -52,7 +52,7 @@ test("a late size rejection restores an editable draft without clearing the othe
   await type.fill("first.event");
   await page
     .getByLabel("Event data (JSON)")
-    .fill(JSON.stringify({ note: "x".repeat(65536) }));
+    .fill(JSON.stringify({ note: "x".repeat(64000) }));
   const rejected = page.waitForResponse(
     (r) => r.url().endsWith(`/${a}/events`) && r.status() === 413,
   );
@@ -84,6 +84,64 @@ test("a late size rejection restores an editable draft without clearing the othe
   expect(keys[1]).toBe(keys[0]);
 });
 
+test("checks UTF-8 bytes and preserves ambiguous retries on a proxy size refusal", async ({
+  page,
+}) => {
+  const keys: string[] = [];
+  await page.route("**/v1/organizations", (r) =>
+    r.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [{ id: "orders", name: "Orders", role: "owner" }],
+    }),
+  );
+  await page.route("**/orders/dashboard*", (r) =>
+    r.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        events: [],
+        detail: null,
+        endpoints: [],
+      },
+    }),
+  );
+  await page.route("**/orders/events", (r) => {
+    keys.push(r.request().headers()["idempotency-key"]);
+    if (keys.length === 2) return r.abort();
+    return r.fulfill({
+      status: 413,
+      contentType: "text/html",
+      body: "Too large",
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Events", exact: true }).click();
+  await page.getByText("Send event", { exact: true }).click();
+  await page.getByLabel("Event type", { exact: true }).fill("orders");
+  const data = page.getByLabel("Event data (JSON)");
+  const publish = page.getByRole("button", { name: "Publish event" });
+  await data.fill(JSON.stringify({ value: "é".repeat(33000) }));
+  await publish.click();
+  await expect(page.getByText(/Event not sent/)).toBeVisible();
+  expect(keys).toHaveLength(0);
+  await data.fill("{}");
+  await publish.click();
+  await expect(page.getByText(/too large for the proxy/)).toBeVisible();
+  await expect(data).toBeEditable();
+  await publish.click();
+  await page.getByRole("button", { name: "Retry submission" }).click();
+  await expect(page.getByText(/proxy refused/)).toBeVisible();
+  await expect(data).not.toBeEditable();
+  expect(keys[1]).toBe(keys[2]);
+  const discard = page.getByRole("button", { name: "Discard retry and edit" });
+  page.once("dialog", (d) => d.dismiss());
+  await discard.click();
+  await expect(data).not.toBeEditable();
+  page.once("dialog", (d) => d.accept());
+  await discard.click();
+  await expect(data).toBeEditable();
+  expect(keys).toHaveLength(3);
+});
 test("an unconfirmed submission is not restored for another owner of the same workspace", async ({
   page,
 }) => {

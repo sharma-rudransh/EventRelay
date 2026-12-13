@@ -1,5 +1,12 @@
 "use client";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { KeyRound } from "lucide-react";
 import { api, ApiError, inventory, message, ownerAction } from "./client";
 
@@ -18,10 +25,14 @@ type Issuance = { id: string; token?: string };
 export function ApiKeys({
   root,
   accountId,
+  offline,
+  signingOut,
   resetSession,
 }: {
   root: string;
   accountId: string | null;
+  offline: boolean;
+  signingOut: boolean;
   resetSession: () => Promise<void>;
 }) {
   const path = `${root}/keys`;
@@ -43,21 +54,36 @@ export function ApiKeys({
   const [busy, setBusy] = useState(false);
   // Kept only while this tab of this workspace is mounted.
   const [issued, setIssued] = useState<Issuance | null>(null);
+  const concealed = offline || signingOut;
+  // An unavailable overview must not prevent recovering an ID for revocation.
+  const blocked = busy || signingOut || (offline && !pending);
   const mounted = useRef(false);
   const reveal = useRef(0);
+  const conceal = useCallback(() => {
+    reveal.current++;
+    setIssued((value) => (value?.token ? { id: value.id } : value));
+  }, []);
+  useLayoutEffect(() => {
+    if (concealed) conceal();
+  }, [concealed, conceal]);
+  useEffect(() => {
+    if (!issued?.token) return;
+    const timer = setTimeout(conceal, 60_000);
+    return () => clearTimeout(timer);
+  }, [issued, conceal]);
   useEffect(() => {
     mounted.current = true;
-    function conceal() {
-      if (!document.hidden) return;
-      reveal.current++;
-      setIssued((value) => value && { id: value.id });
+    function visibility() {
+      if (document.hidden) conceal();
     }
-    document.addEventListener("visibilitychange", conceal);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("offline", conceal);
     return () => {
       mounted.current = false;
-      document.removeEventListener("visibilitychange", conceal);
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("offline", conceal);
     };
-  }, []);
+  }, [conceal]);
   function dismiss() {
     // A late rejection or revocation from a previous visit must not clear a newer request.
     if (!mounted.current) return;
@@ -81,15 +107,19 @@ export function ApiKeys({
           setNext(next);
         }
       })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setLoadError(true);
+      .catch((error) => {
+        if (ctrl.signal.aborted) return;
+        conceal();
+        if (error instanceof ApiError && [401, 404].includes(error.status))
+          void resetSession();
+        else setLoadError(true);
       });
     return () => ctrl.abort();
-  }, [path, revision, after]);
+  }, [path, revision, after, conceal, resetSession]);
   const refresh = () => setRevision((value) => value + 1);
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy || issued || !accountId) return;
+    if (blocked || issued || !accountId) return;
     const form = e.currentTarget;
     const data = new FormData(form);
     setBusy(true);
@@ -113,7 +143,9 @@ export function ApiKeys({
         return;
       }
       setPending(attempt);
-      const generation = reveal.current;
+      // A retry begun during an outage is ID-only, even if polling recovers
+      // before the issuance response and the first request never committed.
+      const generation = concealed ? null : reveal.current;
       const result = await api<Issuance>(
         `${root}/key-requests/${attempt.requestId}`,
         "PUT",
@@ -128,10 +160,26 @@ export function ApiKeys({
         mounted.current &&
         generation === reveal.current &&
         !document.hidden
-      )
-        await api(path, "GET", undefined, undefined, {
-          expectedUser: accountId,
-        });
+      ) {
+        try {
+          await api(path, "GET", undefined, undefined, {
+            expectedUser: accountId,
+          });
+        } catch (error) {
+          if (!mounted.current) return;
+          if (
+            error instanceof ApiError &&
+            [401, 404, 412].includes(error.status)
+          ) {
+            await resetSession();
+            return;
+          }
+          conceal();
+          setActionError(
+            "Key created. Account verification failed, so the token was hidden.",
+          );
+        }
+      }
       if (mounted.current)
         setIssued(
           generation === reveal.current && !document.hidden
@@ -233,17 +281,24 @@ export function ApiKeys({
                 <option value="events:publish">Publish events</option>
               </select>
             </label>
-            <button className="primary" disabled={busy || !accountId}>
+            <button className="primary" disabled={blocked || !accountId}>
               {pending ? "Retry key request" : "Create key"}
             </button>
           </form>
+        )}
+        {pending && !issued && offline && (
+          <p>
+            Retrying now shows only the key ID. If the first request never
+            arrived, retrying can create a key whose token you cannot save. Wait
+            for reconnection or revoke the identified key.
+          </p>
         )}
         {!accountId && (
           <p role="alert">
             Reload the workspace to confirm your account before creating a key.
           </p>
         )}
-        {issued?.token && (
+        {issued?.token && !concealed && (
           <div className="key-secret">
             <label>
               New API key
@@ -254,7 +309,10 @@ export function ApiKeys({
                 onFocus={(e) => e.currentTarget.select()}
               />
             </label>
-            <p>Save this token now. You won’t be able to view it again.</p>
+            <p>
+              Save this token now. It disappears after one minute or when you
+              leave this tab.
+            </p>
             <button onClick={dismiss} disabled={busy}>
               Dismiss token
             </button>

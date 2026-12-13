@@ -203,6 +203,7 @@ try {
       "024_retention_login.sql",
       "025_session_lifetime.sql",
       "026_key_inventory.sql",
+      "027_creation_intents.sql",
     ]);
     const fanout = async (db, id) =>
       (

@@ -157,7 +157,9 @@ it("pins the recipient across retry and replay, then retires only outstanding wo
   const retry = (await claimDelivery(db))!;
   expect(retry.url).toBe(mockEndpoint);
   await finishDelivery(db, retry, 410);
-  expect(await replayDelivery(db, org, original.id, owner, 2)).toBe(202);
+  expect(await replayDelivery(db, org, original.id, owner, 2)).toBe(409);
+  expect(await replayDelivery(db, org, original.id, owner, 2, 2)).toBe(202);
+  expect(await replayDelivery(db, org, original.id, owner, 2)).toBe(200);
   const replay = (await claimDelivery(db))!;
   expect(replay.url).toBe(mockEndpoint);
   await finishDelivery(db, replay, 200);

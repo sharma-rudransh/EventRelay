@@ -29,6 +29,7 @@ export async function createOrganization(
   name: string,
   userId: string,
   limits = inventoryLimits(),
+  requestId?: string,
 ) {
   return admissionTransaction(db, "organizations", async (tx) => {
     // Serialize founders across API processes. Count in a fresh snapshot.
@@ -36,6 +37,20 @@ export async function createOrganization(
       "SELECT pg_try_advisory_xact_lock(hashtext(current_schema()),hashtext('organization-creation')) AS held",
     );
     if (!lock.rows[0].held) throw new AdmissionBusy();
+    if (requestId) {
+      const {
+        rows: [prior],
+      } = await tx.query(
+        `SELECT o.id,o.name,EXISTS(SELECT FROM memberships m WHERE m.organization_id=o.id
+         AND m.user_id=$1 AND m.role='owner') AS owned
+         FROM organizations o WHERE creation_actor=$1 AND creation_request=$2`,
+        [userId, requestId],
+      );
+      if (prior)
+        return prior.owned && prior.name === name
+          ? { id: prior.id as string, recovered: true }
+          : ("conflict" as const);
+    }
     const full = await tx.query(
       `SELECT
     EXISTS(SELECT FROM organizations OFFSET $1 LIMIT 1) OR
@@ -44,12 +59,12 @@ export async function createOrganization(
     );
     if (full.rows[0].full) return null;
     const result = await tx.query<{ id: string }>(
-      `WITH org AS (INSERT INTO organizations (name) VALUES ($1) RETURNING id), founder AS (
+      `WITH org AS (INSERT INTO organizations ${requestId ? "(name,creation_actor,creation_request) VALUES ($1,$2,$3)" : "(name) VALUES ($1)"} RETURNING id), founder AS (
      INSERT INTO memberships (organization_id, user_id, role)
      SELECT id, $2, 'owner' FROM org RETURNING organization_id, user_id, role)
      INSERT INTO membership_audit (organization_id,actor_id,target_id,action,role)
      SELECT organization_id,user_id,user_id,'added',role FROM founder RETURNING organization_id AS id`,
-      [name, userId],
+      requestId ? [name, userId, requestId] : [name, userId],
     );
     return result.rows[0];
   });

@@ -234,6 +234,8 @@ it("prepares and samples a replacement without interrupting the current key, the
   const candidate = (await a.rotation("sample-prepared", 1, id).expect(200))
     .body;
   expect(verifies(current, old)).toBe(true);
+  for (const sample of [current, candidate])
+    expect(JSON.parse(sample.body).control).toBe("signing-sample");
   expect(verifies(candidate, prep.secret)).toBe(true);
   expect(verifies(current, prep.secret)).toBe(false);
   expect(verifies(candidate, old)).toBe(false);

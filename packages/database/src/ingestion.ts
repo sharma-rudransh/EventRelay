@@ -26,9 +26,24 @@ export async function subscribeEndpoint(
   org: string,
   owner: string,
   type: string,
+  httpsSetup = false,
+  requestId?: string,
 ) {
   return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return;
+    if (requestId) {
+      const {
+        rows: [prior],
+      } = await tx.query(
+        `SELECT id,creation_type,https_setup FROM endpoints
+         WHERE organization_id=$1 AND creation_actor=$2 AND creation_request=$3`,
+        [org, owner, requestId],
+      );
+      if (prior)
+        return prior.creation_type === type && prior.https_setup === httpsSetup
+          ? { id: prior.id as string, recovered: true }
+          : ("conflict" as const);
+    }
     const endpoints = await tx.query<{ active: boolean }>(
       "SELECT retired_at IS NULL AS active FROM endpoints WHERE organization_id=$1 LIMIT $2",
       [org, tenantLimits.retainedEndpoints],
@@ -42,8 +57,23 @@ export async function subscribeEndpoint(
     )
       return "limit" as const;
     const result = await tx.query<{ id: string }>(
-      `SELECT create_receiver($1,$2,$3) AS id`,
-      [org, mockEndpoint, type],
+      `WITH ep AS (
+        INSERT INTO endpoints(organization_id,enabled,https_setup,creation_actor,creation_request,creation_type)
+        VALUES($1,NOT $4,$4,$5,$6,$7) RETURNING id
+      ), destination AS (
+        INSERT INTO destination_revisions(organization_id,endpoint_id,revision,url) SELECT $1,id,1,$2 FROM ep
+      )
+      INSERT INTO subscriptions(organization_id,endpoint_id,event_type)
+      SELECT $1,id,$3 FROM ep RETURNING endpoint_id AS id`,
+      [
+        org,
+        mockEndpoint,
+        type,
+        httpsSetup,
+        requestId ? owner : null,
+        requestId,
+        requestId ? type : null,
+      ],
     );
     return result.rows.at(0);
   });
@@ -63,15 +93,17 @@ export async function addSubscription(
   owner: string,
   id: string,
   type: string,
+  expectedRevision = 1,
 ) {
   return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return 404;
     const ep = await tx.query(
-      `SELECT EXISTS(SELECT 1 FROM subscriptions WHERE organization_id=$1 AND endpoint_id=$2 AND event_type=$3) AS present
+      `SELECT current_revision, EXISTS(SELECT 1 FROM subscriptions WHERE organization_id=$1 AND endpoint_id=$2 AND event_type=$3) AS present
       FROM endpoints WHERE organization_id=$1 AND id=$2 AND retired_at IS NULL`,
       [org, id, type],
     );
     if (!ep.rowCount) return 404;
+    if (ep.rows[0].current_revision !== expectedRevision) return 412;
     if (ep.rows[0].present) return 200;
     if (!(await subscriptionRoom(tx, org))) return 409;
     await tx.query("INSERT INTO subscriptions VALUES($1,$2,$3)", [

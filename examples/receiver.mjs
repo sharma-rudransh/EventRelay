@@ -59,7 +59,11 @@ export function createInboxReceiver(key, db) {
       )
         return reply(400);
       // Only the authenticated top-level marker identifies a control request.
-      if (envelope.control === "receiver-activation") return reply(204);
+      if (
+        envelope.control === "receiver-activation" ||
+        envelope.control === "signing-sample"
+      )
+        return reply(204);
       record.run(delivery.toLowerCase(), event.toLowerCase(), envelope.type);
       reply(200);
     } catch {

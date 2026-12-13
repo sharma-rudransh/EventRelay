@@ -44,6 +44,16 @@ import {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function validRevision(value: unknown) {
+  return (
+    value === undefined ||
+    (typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 1 &&
+      value <= 2147483647)
+  );
+}
+
 function label(value: unknown): string | undefined {
   if (typeof value !== "string") return;
   const trimmed = value.trim();
@@ -255,7 +265,20 @@ export function tenantRoutes(
     res.set("X-EventRelay-User-ID", res.locals.userId);
     inventory(res, organizations);
   });
-  router.post("/organizations", async (req, res) => {
+  const creationIntent: RequestHandler<Record<string, string>> = (
+    req,
+    res,
+    next,
+  ) => {
+    const id = req.get("Idempotency-Key");
+    if (id === undefined) return next();
+    if (!uuid.test(id)) {
+      res.status(400).json({ error: "invalid_creation_request" });
+      return;
+    }
+    requireExpectedUser(req, res, next);
+  };
+  router.post("/organizations", creationIntent, async (req, res) => {
     const name = label(req.body?.name);
     if (!name) {
       res.status(400).json({ error: "invalid_name" });
@@ -266,9 +289,13 @@ export function tenantRoutes(
       name,
       res.locals.userId,
       limits,
+      req.get("Idempotency-Key"),
     );
     if (!created) res.status(409).json({ error: "organization_limit" });
-    else res.status(201).json(created);
+    else if (created === "conflict")
+      res.status(409).json({ error: "idempotency_conflict" });
+    else
+      res.status("recovered" in created ? 200 : 201).json({ id: created.id });
   });
   router.get("/organizations/:org/members", async (req, res) => {
     const after = req.query.after ?? "";
@@ -362,45 +389,57 @@ export function tenantRoutes(
         });
     },
   );
-  router.post("/organizations/:org/endpoints", async (req, res) => {
-    const type = label(req.body?.type);
-    if (!type || Object.keys(req.body).some((key) => key !== "type")) {
-      res.status(400).json({ error: "invalid_subscription" });
-      return;
-    }
-    const endpoint = await subscribeEndpoint(
-      db,
-      req.params.org,
-      res.locals.userId,
-      type,
-    );
-    if (endpoint === "inventory_limit") {
-      res.status(409).json({
-        error: "endpoint_inventory_limit",
-        message:
-          "Endpoint inventory is full, including retired endpoints. Retiring another endpoint will not free a slot.",
-      });
-      return;
-    }
-    if (endpoint === "limit") {
-      res.status(409).json({ error: "subscription_limit" });
-      return;
-    }
-    if (!endpoint) {
-      res.status(404).json({ error: "not_found" });
-      return;
-    }
-    res.status(201).json(endpoint);
-  });
+  router.post(
+    "/organizations/:org/endpoints",
+    creationIntent,
+    async (req, res) => {
+      const type = label(req.body?.type);
+      const setup = req.body?.setup;
+      if (
+        !type ||
+        (setup !== undefined && setup !== "https") ||
+        Object.keys(req.body).some((key) => key !== "type" && key !== "setup")
+      ) {
+        res.status(400).json({ error: "invalid_subscription" });
+        return;
+      }
+      const endpoint = await subscribeEndpoint(
+        db,
+        req.params.org,
+        res.locals.userId,
+        type,
+        setup === "https",
+        req.get("Idempotency-Key"),
+      );
+      if (endpoint === "conflict") {
+        res.status(409).json({ error: "idempotency_conflict" });
+        return;
+      }
+      if (endpoint === "inventory_limit") {
+        res.status(409).json({
+          error: "endpoint_inventory_limit",
+          message:
+            "Endpoint inventory is full, including retired endpoints. Retiring another endpoint will not free a slot.",
+        });
+        return;
+      }
+      if (endpoint === "limit") {
+        res.status(409).json({ error: "subscription_limit" });
+        return;
+      }
+      if (!endpoint) {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.status("recovered" in endpoint ? 200 : 201).json({ id: endpoint.id });
+    },
+  );
   router.post("/organizations/:org/deliveries/:id/replay", async (req, res) => {
     const { org, id } = req.params;
     const afterAttempt = req.body?.afterAttempt;
     const expected = req.body?.expectedCurrentRevision;
     if (
-      (expected !== undefined &&
-        (!Number.isInteger(expected) ||
-          expected < 1 ||
-          expected > 2147483647)) ||
+      !validRevision(expected) ||
       !Number.isInteger(afterAttempt) ||
       afterAttempt < 1 ||
       afterAttempt > 2147483647
@@ -455,7 +494,10 @@ export function tenantRoutes(
     res.json(snapshot);
   });
   router.patch("/organizations/:org/endpoints/:id", async (req, res) => {
-    if (typeof req.body?.enabled !== "boolean") {
+    if (
+      typeof req.body?.enabled !== "boolean" ||
+      !validRevision(req.body.expectedCurrentRevision)
+    ) {
       res.status(400).json({ error: "invalid_subscription" });
       return;
     }
@@ -467,7 +509,16 @@ export function tenantRoutes(
         res.locals.userId,
         req.params.id,
         req.body.enabled,
+        req.body.expectedCurrentRevision,
       ));
+    if (updated === "changed") {
+      res.status(412).json({ error: "destination_changed" });
+      return;
+    }
+    if (updated === "activation_required") {
+      res.status(409).json({ error: "activation_required" });
+      return;
+    }
     if (!updated) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -512,13 +563,30 @@ export function tenantRoutes(
     async (req, res) => {
       const { org, id } = req.params;
       const type = label(req.body?.type);
-      if (!type || Object.keys(req.body).some((k) => k !== "type")) {
+      if (
+        !type ||
+        !validRevision(req.body.expectedCurrentRevision) ||
+        Object.keys(req.body).some(
+          (k) => k !== "type" && k !== "expectedCurrentRevision",
+        )
+      ) {
         res.status(400).json({ error: "invalid_subscription" });
         return;
       }
       const status = uuid.test(id)
-        ? await addSubscription(db, org, res.locals.userId, id, type)
+        ? await addSubscription(
+            db,
+            org,
+            res.locals.userId,
+            id,
+            type,
+            req.body.expectedCurrentRevision,
+          )
         : 404;
+      if (status === 412) {
+        res.status(412).json({ error: "destination_changed" });
+        return;
+      }
       res
         .status(status)
         .json(

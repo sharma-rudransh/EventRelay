@@ -84,7 +84,7 @@ export async function proofStatus(db: Pool, scope: ProofScope) {
     `SELECT jsonb_build_object('revision',r.revision,'url',CASE WHEN r.verified_challenge IS NOT NULL THEN r.url END,
       'challengeId',r.verified_challenge) AS "activeDestination", (SELECT jsonb_build_object(
       'id',p.challenge_id,'url',p.url,'expiresAt',p.expires_at,'verifiedAt',p.verified_at,
-      'state',CASE WHEN p.verified_at IS NOT NULL THEN 'verified' WHEN p.expires_at<=statement_timestamp() THEN 'expired'
+      'state',CASE WHEN p.expires_at<=statement_timestamp() THEN 'expired' WHEN p.verified_at IS NOT NULL THEN 'verified'
         WHEN p.attempted_at IS NOT NULL THEN 'attempted' ELSE 'pending' END)
       FROM receiver_proofs p WHERE p.organization_id=e.organization_id AND p.endpoint_id=e.id) AS candidate
     FROM endpoints e JOIN memberships m ON m.organization_id=e.organization_id
