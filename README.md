@@ -83,6 +83,8 @@ For a [local demo and reproducible release benchmark](docs/release.md), use the 
 
 For a short [mixed dashboard and publishing check](docs/release.md#dashboard-and-publishing-capacity), run `node scripts/check-release.mjs --capacity smoke` with the `grafana/k6:1.0.0` image available locally. It uses two authenticated dashboard clients against 10,000 user records, sends six events and checks the receiver receipts.
 
+In a [five-minute local benchmark](docs/release.md#five-minute-mixed-workload), 10 signed-in dashboard clients made 1,510 reads while one worker delivered all 300 events on the first attempt. At one event per second overall, p95 latency was 19 ms for dashboard reads, 34 ms for publishing and 514 ms for delivery to the controlled receiver.
+
 ### Delivery console and Failure Lab
 
 If **API keys** loses a creation response, select **Retry key request** in the same browser tab, account and organization. The tab keeps the request across reloads, but never stores the token. If the key was created, the result identifies its exact ID even when several keys share a name. If you didn’t save its token, revoke the identified key before creating a replacement. **Refresh list** and **Revoke** work while the delivery overview is unavailable, provided the keys API is reachable. A retry started during that outage shows only the ID, even if the retry creates the key. Wait for reconnection if you need to save a new token.
