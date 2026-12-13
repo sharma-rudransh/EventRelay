@@ -93,6 +93,8 @@ export async function dashboard(
             CASE WHEN dest.verified_challenge IS NULL THEN 'Controlled receiver' ELSE split_part(dest.url,'/',3) END END,
           'replayed',d.cycle_start > 0,'attempts',COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY number DESC) FROM
             (SELECT number,outcome,http_status,started_at FROM delivery_attempts WHERE delivery_id=d.id ORDER BY number DESC LIMIT 6) a),'[]'))
+          || CASE WHEN d.state='retry_wait' THEN jsonb_build_object('retryInMs',
+            greatest(0,ceil(extract(epoch FROM d.available_at-statement_timestamp())*1000))) ELSE '{}'::jsonb END
           ORDER BY d.id) FROM deliveries d JOIN endpoints ep ON ep.id=d.endpoint_id
           JOIN destination_revisions dest ON (dest.organization_id,dest.endpoint_id,dest.revision)=(d.organization_id,d.endpoint_id,d.destination_revision)
           WHERE d.event_id=i.id),'[]')) FROM inspected i) AS detail

@@ -109,7 +109,9 @@ In **Failure Lab**, select an active endpoint and run **Temporary failure**. Wit
 
 **Overview** summarizes deliveries for the latest 24 events. **Events** shows delivery states and the latest six attempts per delivery. Expand **Event payload** to fetch the body after a new membership check. Closing it, changing events, hiding the tab or losing the dashboard connection clears the displayed payload. Reconnecting refreshes delivery metadata while keeping the selected event.
 
-**Upgrading dashboard clients:** Deploy the API and dashboard together and reload open tabs. `GET /v1/organizations/:org/dashboard` no longer returns `detail.data`, even with `?event=`. To inspect the body, use `GET /v1/organizations/:org/events/:id/payload` with the session cookie and `X-EventRelay-Expected-User` from the `X-EventRelay-User-ID` header of `GET /v1/organizations`. A missing or mismatched account returns `412`; a missing event or membership returns `404`. The bearer-key event API is unchanged.
+Visible dashboards normally wait two seconds between polls. Pending or processing deliveries in the selected event shorten the wait to 250 ms. For scheduled retries, the dashboard uses the earliest remaining wait reported by PostgreSQL, bounded between 250 ms and two seconds. Hidden tabs pause polling.
+
+**Upgrading dashboard clients:** Deploy the API and dashboard together and reload open tabs. `GET /v1/organizations/:org/dashboard` no longer returns `detail.data`, even with `?event=`. To inspect the body, use `GET /v1/organizations/:org/events/:id/payload` with the session cookie and `X-EventRelay-Expected-User` from the `X-EventRelay-User-ID` header of `GET /v1/organizations`. A missing or mismatched account returns `412`; a missing event or membership returns `404`. Bearer-key clients still read the event at `GET /v1/events/:id`; see [Reading older attempts](#reading-older-attempts) for the delivery history change.
 
 Email signup and sign-in now return only `user.id` in JSON. Use the HttpOnly session cookie for authentication. `GET /api/auth/get-session` returns `user.id`, `session.id` and `session.expiresAt`, or `null` when signed out. For targeted revocation, a fresh session can explicitly request `GET /api/auth/list-sessions` and pass the chosen session's `token` to `POST /api/auth/revoke-session`. Keep that list private.
 
@@ -157,6 +159,14 @@ For upgrades, rotation or rollback, stop **all** workers first, deploy the recei
 2. Use a bearer key with `events:publish` to send `POST /v1/events`. Set `Content-Type: application/json` and `Idempotency-Key` (1–128 ASCII letters, digits, dots, underscores, colons or hyphens). Send a body such as `{"type":"order.created","data":{"orderId":"demo-1"}}`.
 3. A `202` response contains the event ID after the event and its matching deliveries commit together. An event with zero subscriptions is still accepted. Reusing the key within the organization with the same type and JSON data returns `200` and the original ID. Changed content returns `409`. The API accepts up to 64 KiB of uncompressed JSON, with at most 64 levels below the data object. Send large integer identifiers as strings to preserve their digits.
 4. Use an `events:read` bearer key from the same organization on `GET /v1/events/:id/deliveries` to see each delivery, its state, and its attempts with timestamps, outcome and HTTP status.
+
+### Reading older attempts
+
+**Client upgrade:** The first response now includes the latest 25 attempts per delivery, in ascending attempt order. `attempts.length` counts this page only. Replays travel with their triggering attempt (`afterAttempt`), even if the following attempt is on another page.
+
+For a complete history, follow each delivery's `nextCursor` separately. Send it as the URL-encoded `after` parameter on the same event URL with the same read permission. Each continuation returns just that delivery. Prepend the older attempts and replays to that delivery's arrays until `nextCursor` is `null`. Clients that only need the latest result can keep reading the last attempt on the first page.
+
+The cursor uses attempt numbers, so new attempts do not shift older pages. This is a live read: refresh the first page to see new attempts, replays or a completed in-flight attempt. A malformed cursor returns `400`; a missing or foreign event, or a delivery from another event, returns `404`.
 
 ### Tenant traffic limits
 

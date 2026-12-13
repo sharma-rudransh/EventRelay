@@ -15,6 +15,7 @@ export type Delivery = {
   state: string;
   count: number;
   replayed: boolean;
+  retryInMs?: number;
   retired?: boolean;
   revision?: number;
   currentRevision?: number;
