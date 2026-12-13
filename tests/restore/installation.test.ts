@@ -59,6 +59,7 @@ async function fingerprint(db: Pool) {
     "subscriptions",
     "destination_revisions",
     "receiver_proofs",
+    "endpoint_key_rotations",
     "endpoint_signing_keys",
     "events",
     "deliveries",
@@ -170,6 +171,9 @@ async function capture(db: Pool, container: string, dir: string) {
       destinationRevision: 1,
       signingRevision: 1,
     }).expect(200);
+    expect(
+      store.prepare("SELECT 1 FROM receipts LIMIT 1").get(),
+    ).toBeUndefined();
     const poll = verifiedWorker(worker, undefined, null);
 
     const replay = await publish(api, org, "replay");
@@ -213,6 +217,26 @@ async function capture(db: Pool, container: string, dir: string) {
         .get(retry.id),
     ).toEqual({ event_type: type });
 
+    // Capture a verified but inactive proposal and a prepared replacement.
+    const ageProof = () =>
+      db.query(
+        "UPDATE receiver_proofs SET issued_at=issued_at-interval '2 minutes',last_activation_test_at=NULL WHERE endpoint_id=$1",
+        [endpoint],
+      );
+    await ageProof();
+    const nextUrl = `https://${tls.host}/next`;
+    const candidate = (
+      await post(path + "/verification", { url: nextUrl }).expect(201)
+    ).body;
+    proof = candidate.proof;
+    await post(`${path}/verification/${candidate.id}/check`, {}).expect(200);
+    const rotationId = (
+      await post(path + "/signing-key", {
+        action: "prepare",
+        expectedRevision: 1,
+      }).expect(201)
+    ).body.rotationId;
+    const before = await fingerprint(db);
     // No background publishers, workers or scheduler in either installation.
     // Back up operator and receiver secrets independently of the database dump.
     await writeFile(
@@ -227,6 +251,13 @@ async function capture(db: Pool, container: string, dir: string) {
       { timeout: 30_000 },
     );
     await writeFile(join(dir, "postgres.dump"), dump, { mode: 0o600 });
+    await post(path + "/signing-key", {
+      action: "cancel",
+      expectedRevision: 1,
+      rotationId,
+    }).expect(200);
+    await ageProof();
+    await post(path + "/verification", { url: nextUrl }).expect(201);
     await agent
       .post("/api/auth/sign-out")
       .set("Origin", origin)
@@ -242,7 +273,10 @@ async function capture(db: Pool, container: string, dir: string) {
       replayDelivery: rejected.id as string,
       lost: lost.id!,
       retry: retry.id as string,
-      before: await fingerprint(db),
+      before,
+      path,
+      candidateId: candidate.id as string,
+      rotationId: rotationId as string,
     };
   } finally {
     await api.end();
@@ -304,10 +338,15 @@ async function recover(
   expect(
     (
       await db.query(
-        "SELECT 1 FROM verification UNION ALL SELECT 1 FROM session",
+        "SELECT 1 FROM verification UNION ALL SELECT 1 FROM session UNION ALL SELECT 1 FROM receiver_proofs UNION ALL SELECT 1 FROM endpoint_key_rotations",
       )
     ).rowCount,
   ).toBe(0);
+  const cleaned = await fingerprint(db);
+  for (const [table, digest] of Object.entries(source.before)) {
+    if (!["receiver_proofs", "endpoint_key_rotations"].includes(table))
+      expect(cleaned[table]).toBe(digest);
+  }
   const operator = JSON.parse(
     await readFile(join(dir, "operator.json"), "utf8"),
   );
@@ -378,7 +417,7 @@ async function recover(
     vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", "");
     expect(await verifiedWorker(worker, undefined, null)()).toBe(false);
     expect(received).toEqual([]);
-    expect(await fingerprint(db)).toEqual(source.before);
+    expect(await fingerprint(db)).toEqual(cleaned);
 
     vi.stubEnv("EVENTRELAY_ENDPOINT_MASTER_KEYS", operator.master);
     const app = createApp(api, origin, operator.authKey);
@@ -393,6 +432,21 @@ async function recover(
       .set("Origin", origin)
       .send({ email: source.email, password: source.password })
       .expect(200);
+    await agent
+      .post(`${source.path}/verification/${source.candidateId}/activate`)
+      .set(mutation)
+      .send({ destinationRevision: 2, signingRevision: 1 })
+      .expect(409, { error: "activation_changed" });
+    await agent
+      .post(`${source.path}/signing-key`)
+      .set(mutation)
+      .send({
+        action: "promote",
+        expectedRevision: 1,
+        rotationId: source.rotationId,
+      })
+      .expect(409, { error: "rotation_unavailable" });
+    expect(received).toEqual([]);
     expect(await publish(api, org, "lost")).toEqual({
       status: 200,
       id: source.lost,

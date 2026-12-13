@@ -7,9 +7,24 @@ export async function setEndpointEnabled(
   owner: string,
   id: string,
   enabled: boolean,
+  expectedRevision = 1,
 ) {
   return admissionTransaction(db, `${org}/${owner}`, async (tx) => {
     if (!(await lockTenant(tx, org, owner))) return false;
+    // Activation and edits share the tenant lock. Pause never requires review.
+    if (enabled) {
+      const {
+        rows: [ep],
+      } = await tx.query(
+        `SELECT current_revision,https_setup FROM endpoints
+         WHERE organization_id=$1 AND id=$2 AND retired_at IS NULL`,
+        [org, id],
+      );
+      if (!ep) return false;
+      if (ep.current_revision !== expectedRevision) return "changed" as const;
+      if (ep.https_setup && ep.current_revision === 1)
+        return "activation_required" as const;
+    }
     const result = await tx.query(
       "UPDATE endpoints SET enabled=$3 WHERE organization_id=$1 AND id=$2 AND retired_at IS NULL",
       [org, id, enabled],
@@ -47,7 +62,11 @@ export async function dashboard(
     SELECT $2::text AS "viewerId", member.role AS "viewerRole",
       COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY created_at DESC,id DESC) FROM activity a),'[]') AS events,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'type',types[1],'types',types,'enabled',enabled)
-        || CASE WHEN r.verified_challenge IS NOT NULL THEN '{"verifiedDestination":true}'::jsonb ELSE '{}'::jsonb END ORDER BY created_at,id)
+        || CASE WHEN r.verified_challenge IS NOT NULL THEN '{"verifiedDestination":true}'::jsonb ELSE '{}'::jsonb END
+        || CASE WHEN e.https_setup AND e.current_revision=1 THEN '{"awaitingActivation":true}'::jsonb ELSE '{}'::jsonb END
+        || CASE WHEN member.role='owner' THEN jsonb_build_object('revision',e.current_revision,
+          'recipient',CASE WHEN r.verified_challenge IS NULL THEN 'Controlled receiver' ELSE split_part(r.url,'/',3) END)
+          ELSE '{}'::jsonb END ORDER BY created_at,id)
         FROM endpoints e JOIN destination_revisions r ON (r.organization_id,r.endpoint_id,r.revision)=(e.organization_id,e.id,e.current_revision)
         CROSS JOIN LATERAL (SELECT array_agg(s.event_type ORDER BY s.event_type) AS types FROM subscriptions s
           WHERE s.organization_id=e.organization_id AND s.endpoint_id=e.id) sub

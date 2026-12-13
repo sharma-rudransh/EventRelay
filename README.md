@@ -57,7 +57,11 @@ The [OpenAPI contract](docs/openapi.yaml) describes the public API and the sessi
 
 For backups, see [Restore an EventRelay installation](docs/installation-restore.md). Run `npm run check:restore` to exercise a cold restore with synthetic data and two disposable PostgreSQL clusters.
 
-Owners can [verify and activate an HTTPS receiver](docs/receiver-verification.md#activate-for-future-events) on an operator-approved host. A fixed signed test must succeed before activation. Later publishes use the new URL; already accepted deliveries keep their original URL through retry and replay.
+For a new HTTPS receiver, choose **HTTPS setup (paused)** in **Endpoints**. [Verify and activate the receiver](docs/receiver-verification.md#activate-for-future-events) on an operator-approved host, review the destination and revision, then resume. Events published while paused are not backfilled. Already accepted deliveries keep their original URL through retry and replay.
+
+**Upgrading to migration 027:** Apply migrations and provision the API before starting the updated services. Existing endpoints retain their enabled state. When resuming or adding subscriptions, API clients must send `expectedCurrentRevision` for destinations beyond revision 1. For a new replay to a previous destination, review the pinned recipient and supply the current revision too.
+
+**Creation retries:** If organization or endpoint creation loses its response, retry with the same details in the same tab and account. The dashboard saves the pending details and request ID across reloads. API clients should send a fresh UUID in `Idempotency-Key` and the signed-in account ID in `X-EventRelay-Expected-User`. Repeat both on retry. A `200` confirms the original ID, `201` creates a new record, and a changed intent under the same ID returns `409`. Omitting the key makes each call a separate creation.
 
 **Troubleshoot an API 500:** Take the `X-Request-ID` response header and find the matching `requestId` in `docker compose logs api`. The `api_request_error` JSON record contains the HTTP method, the configured route pattern (not the requested URL), and a safe error code. For example, `db_missing_relation` means PostgreSQL could not find a required table. Unknown causes use `internal_error`. The response body stays `{"error":"internal_error"}`. This is error logging, not an access log: ordinary client errors, rate limits, and an unavailable readiness probe do not create these records.
 
@@ -67,7 +71,7 @@ Owners can [verify and activate an HTTPS receiver](docs/receiver-verification.md
 
 **Inventory limits:** New organizations stop at 32 currently owned by the account (`EVENTRELAY_MAX_OWNED_ORGS`) or 256 across the installation (`EVENTRELAY_MAX_ORGS`). Each organization can have 32 active keys (`EVENTRELAY_MAX_ACTIVE_KEYS`) and issue 10 per rolling minute (`EVENTRELAY_KEYS_PER_MINUTE`), including keys revoked during that minute. Configure positive integers up to 100000 and recreate the API. Capacity returns 409; rate limiting returns 429. Lowering a limit preserves existing records, revocation and recovery of prior issuance requests. Organization and key lists return up to 50 results. Pass the `X-EventRelay-Next` value as `?after=` for the next page.
 
-**Browser sessions:** Apply migration 025 before starting the updated API. Existing sessions may require a fresh sign-in. Sessions expire 24 hours after issuance or renewal; eligible interactive requests can renew at most once per hour, with a server-side ceiling seven days after sign-in. Automatic dashboard polling does not renew a session. Sign out from the workspace, setup or connection recovery screen. Other tabs recheck the account on return. Copy a new API key before switching tabs: hiding the page clears the one-time display.
+**Browser sessions:** Apply migration 025 before starting the updated API. Existing sessions may require a fresh sign-in. Sessions expire 24 hours after issuance or renewal; eligible interactive requests can renew at most once per hour, with a server-side ceiling seven days after sign-in. Automatic dashboard polling does not renew a session. Sign out from the workspace, setup or connection recovery screen. Other tabs recheck the account on return. Save new API keys immediately. The one-time display clears after one minute, on tab hide, loss of connectivity or session verification, or when sign-out starts.
 
 **Trace a worker attempt:** Find the event ID from the dashboard in `docker compose logs worker`. A `delivery_attempt_failed` record means PostgreSQL recorded a failed attempt, not necessarily a dead letter. Use `deliveryId` and `attempt` to match the history; `workerId` identifies the worker process. `httpStatus` is the observed response or `null`. The `reason` distinguishes HTTP responses, blocked destinations and recognized transport errors such as DNS, TLS, timeout or connection refusal; an unrecognized transport error stays `transport_unknown`.
 
@@ -79,11 +83,13 @@ For a [local demo and reproducible release benchmark](docs/release.md), use the 
 
 ### Delivery console and Failure Lab
 
-If **API keys** loses a creation response, select **Retry key request** in the same browser tab, account and organization. The tab keeps the request across reloads, but never stores the token. If the key was created, the result identifies its exact ID even when several keys share a name. If you didn’t save its token, revoke the identified key before creating a replacement. **Refresh list** and **Revoke** work while the delivery overview is unavailable, provided the keys API is reachable.
+If **API keys** loses a creation response, select **Retry key request** in the same browser tab, account and organization. The tab keeps the request across reloads, but never stores the token. If the key was created, the result identifies its exact ID even when several keys share a name. If you didn’t save its token, revoke the identified key before creating a replacement. **Refresh list** and **Revoke** work while the delivery overview is unavailable, provided the keys API is reachable. A retry started during that outage shows only the ID, even if the retry creates the key. Wait for reconnection if you need to save a new token.
 
 As an organization owner, open **Events → Send event**, enter an event type and a JSON object, and select **Publish event**. No API key is needed. To see a delivery, first add an enabled subscription for that type under **Endpoints**. **Inspect event** opens the saved event and its delivery attempts.
 
 If the response is lost, use **Retry submission**: it resends the same content with the original idempotency key. If your session expires, sign back into the same account in the same tab and reopen **Events → Send event** in that organization. An access refusal does not mean the original event was rejected. A confirmed payload validation error lets you edit and publish the corrected draft.
+
+If a proxy rejects a retry as too large, check event and receiver history first. **Discard retry and edit** abandons the original key. A new submission could duplicate an event that was already accepted.
 
 If another tab changes the signed-in account, the server refuses to publish the old account's submission and the dashboard refreshes the workspace.
 

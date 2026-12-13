@@ -43,6 +43,7 @@ import {
 import {
   api,
   ApiError,
+  createResource,
   message,
   ownerAction,
   shortId,
@@ -119,6 +120,7 @@ export function Workspace({
     [labEvent, setLabEvent] = useState(""),
     [revision, refresh] = useState(0),
     [offline, setOffline] = useState(false),
+    [signingOut, setSigningOut] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [rateLimited, setRateLimited] = useState(false),
@@ -135,7 +137,10 @@ export function Workspace({
     id: string;
     receipt: Receipt;
   } | null>(null);
-  const [manage, setManage] = useState("");
+  const [manage, setManage] = useState<{
+    id: string;
+    revision?: number;
+  } | null>(null);
   const [hintDismissed, dismissHint] = useState(false);
   const [keyboardHints, setKeyboardHints] = useState(false);
   useEffect(() => {
@@ -235,6 +240,14 @@ export function Workspace({
         void resetSession();
         return;
       }
+      if (e instanceof ApiError && e.code === "destination_changed") {
+        setManage(null);
+        setError(
+          "Destination changed. Review the receiver and revision before trying again.",
+        );
+        refresh((v) => v + 1);
+        return;
+      }
       setRateLimited(e instanceof ApiError && e.status === 429);
       setError(message(e));
     } finally {
@@ -272,10 +285,15 @@ export function Workspace({
   function add(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
-    const type = new FormData(form).get("type");
+    const fields = new FormData(form);
+    const type = String(fields.get("type")).trim();
+    const setup = fields.get("setup") === "https" ? "https" : undefined;
     void act(async () => {
-      await mutate(root + "/endpoints", "POST", { type });
-      form.reset();
+      const created = await createResource(root + "/endpoints", accountId, {
+        type,
+        setup,
+      });
+      if (created) form.reset();
     });
   }
   function go(v: Section) {
@@ -598,7 +616,11 @@ export function Workspace({
           className="logout"
           aria-label="Sign out"
           data-hint={compact ? "Sign out" : undefined}
-          onClick={() => void act(signout)}
+          disabled={signingOut}
+          onClick={() => {
+            setSigningOut(true);
+            void act(signout).finally(() => setSigningOut(false));
+          }}
         >
           <span className="nav-icon">
             <LogOut size={16} />
@@ -900,6 +922,8 @@ export function Workspace({
           {view === "API keys" && owner && (
             <ApiKeys
               root={root}
+              offline={offline}
+              signingOut={signingOut}
               accountId={accountId}
               resetSession={resetSession}
             />
@@ -935,7 +959,7 @@ export function Workspace({
                 </span>
               </div>
               {owner && (
-                <form className="inline-form" onSubmit={add}>
+                <form className="inline-form key-form" onSubmit={add}>
                   <label>
                     Event type
                     <input
@@ -944,6 +968,13 @@ export function Workspace({
                       required
                       maxLength={128}
                     />
+                  </label>
+                  <label>
+                    Receiver
+                    <select name="setup">
+                      <option value="demo">Controlled receiver</option>
+                      <option value="https">HTTPS setup (paused)</option>
+                    </select>
                   </label>
                   <button disabled={busy || offline} className="primary">
                     Add endpoint
@@ -958,10 +989,19 @@ export function Workspace({
                     <span>
                       <strong>{(ep.types ?? [ep.type]).join(", ")}</strong>
                       <small>
-                        {ep.verifiedDestination
-                          ? "Verified HTTPS receiver"
-                          : "Controlled receiver"}{" "}
+                        {ep.awaitingActivation
+                          ? "HTTPS setup · Activate before resuming"
+                          : ep.verifiedDestination
+                            ? "Verified HTTPS receiver"
+                            : "Controlled receiver"}{" "}
                         · {shortId(ep.id)}
+                        {owner && ep.revision && (
+                          <>
+                            {" "}
+                            · {ep.verifiedDestination && `${ep.recipient} · `}
+                            revision {ep.revision}
+                          </>
+                        )}
                       </small>
                     </span>
                     <Badge state={ep.enabled ? "enabled" : "paused"} />
@@ -970,14 +1010,28 @@ export function Workspace({
                         aria-label={
                           (ep.enabled ? "Pause " : "Resume ") + ep.type
                         }
-                        disabled={busy || offline}
+                        disabled={
+                          busy ||
+                          offline ||
+                          (!ep.enabled &&
+                            (!ep.revision || ep.awaitingActivation))
+                        }
                         onClick={() =>
                           void act(async () => {
+                            if (
+                              !ep.enabled &&
+                              ep.verifiedDestination &&
+                              !window.confirm(
+                                `Resume deliveries to ${ep.recipient} (revision ${ep.revision})?`,
+                              )
+                            )
+                              return;
                             await mutate(
                               root + "/endpoints/" + ep.id,
                               "PATCH",
                               {
                                 enabled: !ep.enabled,
+                                expectedCurrentRevision: ep.revision,
                               },
                             );
                           })
@@ -990,27 +1044,47 @@ export function Workspace({
                     {owner && (
                       <button
                         aria-label={`Manage endpoint ${ep.type}`}
-                        aria-expanded={manage === ep.id}
+                        aria-expanded={manage?.id === ep.id}
                         disabled={busy || offline}
-                        onClick={() => setManage(manage === ep.id ? "" : ep.id)}
+                        onClick={() =>
+                          setManage(
+                            manage?.id === ep.id
+                              ? null
+                              : { id: ep.id, revision: ep.revision },
+                          )
+                        }
                       >
                         Manage
                       </button>
                     )}
                   </div>
-                  {owner && manage === ep.id && (
+                  {owner && manage?.id === ep.id && (
                     <div className="endpoint-options">
+                      {manage.revision !== ep.revision && (
+                        <p role="alert">
+                          Destination changed. Close Manage and review the new
+                          revision before subscribing.
+                        </p>
+                      )}
                       <form
                         className="inline-form"
                         onSubmit={(e) => {
                           e.preventDefault();
+                          if (
+                            !manage.revision ||
+                            manage.revision !== ep.revision
+                          )
+                            return;
                           const form = e.currentTarget;
                           const type = new FormData(form).get("type");
                           void act(async () => {
                             await mutate(
                               `${root}/endpoints/${ep.id}/subscriptions`,
                               "POST",
-                              { type },
+                              {
+                                type,
+                                expectedCurrentRevision: manage.revision,
+                              },
                             );
                             form.reset();
                           });
@@ -1020,7 +1094,16 @@ export function Workspace({
                           Additional event type
                           <input name="type" required maxLength={128} />
                         </label>
-                        <button disabled={busy || offline}>Subscribe</button>
+                        <button
+                          disabled={
+                            busy ||
+                            offline ||
+                            !manage.revision ||
+                            manage.revision !== ep.revision
+                          }
+                        >
+                          Subscribe
+                        </button>
                       </form>
                       <details>
                         <summary>Retire this endpoint</summary>
@@ -1039,7 +1122,7 @@ export function Workspace({
                                 {},
                               );
                               setRetirement({ id: ep.id, receipt });
-                              setManage("");
+                              setManage(null);
                             })
                           }
                         >

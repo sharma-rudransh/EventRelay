@@ -122,11 +122,11 @@ afterAll(async () => {
     await admin.end();
   }
 });
-async function endpoint(tenant: Tenant, type: string) {
+async function endpoint(tenant: Tenant, type: string, setup?: "https") {
   const base = `/v1/organizations/${tenant.org}/endpoints`;
   const post = (p: string, body: object = {}) =>
     tenant.agent.post(p).set(header).send(body);
-  const id = (await post(base, { type }).expect(201)).body.id;
+  const id = (await post(base, { type, setup }).expect(201)).body.id;
   const path = `${base}/${id}`;
   const command = (
     action: string,
@@ -170,6 +170,135 @@ async function endpoint(tenant: Tenant, type: string) {
     history,
   };
 }
+it("reports expired proof without losing verification history or deactivating the current receiver", async () => {
+  const ep = await endpoint(b, "expired.status");
+  const url = `https://${fixture.host}/original`;
+  trusted.set(url, ep.secret);
+  const active = await ep.challenge(url);
+  await ep.check(active);
+  await ep.activate(active).expect(200);
+  await db.query(
+    "UPDATE receiver_proofs SET issued_at=issued_at-interval '2 minutes',last_activation_test_at=NULL WHERE endpoint_id=$1",
+    [ep.id],
+  );
+  const next = await ep.challenge(`https://${fixture.host}/next`);
+  await ep.check(next);
+  await db.query(
+    "UPDATE receiver_proofs SET expires_at=clock_timestamp() WHERE endpoint_id=$1",
+    [ep.id],
+  );
+  const status = await b.agent.get(ep.path + "/verification").expect(200);
+  expect(status.body).toMatchObject({
+    activeDestination: { url, revision: 2 },
+    candidate: { id: next, state: "expired", verifiedAt: expect.any(String) },
+  });
+  await ep.activate(next, 2).expect(409);
+});
+it("keeps HTTPS setup paused through failed and successful activation until reviewed resume", async () => {
+  const ep = await endpoint(a, "setup.paused", "https");
+  const empty = async () =>
+    expect(
+      (await deliveryHistory(db, a.org, await ep.publish()))?.deliveries,
+    ).toEqual([]);
+  const resume = (expectedCurrentRevision: number) =>
+    a.agent
+      .patch(ep.path)
+      .set(header)
+      .send({ enabled: true, expectedCurrentRevision });
+  await empty();
+  await resume(1).expect(409, { error: "activation_required" });
+  const url = `https://${fixture.host}/paused`;
+  const proof = await ep.challenge(url);
+  await ep.check(proof);
+  await ep.activate(proof).expect(422);
+  await empty();
+  trusted.set(url, ep.secret);
+  await db.query(
+    "UPDATE receiver_proofs SET last_activation_test_at=NULL WHERE endpoint_id=$1",
+    [ep.id],
+  );
+  await ep.activate(proof).expect(200);
+  await empty();
+  await resume(1).expect(412);
+  await resume(2).expect(204);
+  const event = await ep.publish();
+  expect((await deliveryHistory(db, a.org, event))?.deliveries).toHaveLength(1);
+  await poll();
+  expect(seen.at(-1)).toMatchObject({ event, url, valid: true });
+});
+it("rejects stale routing edits across a same-host cutover, even when the owner stays signed in", async () => {
+  const ep = await endpoint(a, "edit.review");
+  const root = `/v1/organizations/${a.org}`;
+  const patch = (enabled: boolean, expectedCurrentRevision?: number) =>
+    a.agent
+      .patch(ep.path)
+      .set(header)
+      .send({ enabled, expectedCurrentRevision });
+  const subscribe = (expectedCurrentRevision?: number) =>
+    ep.post(ep.path + "/subscriptions", {
+      type: "edit.extra",
+      expectedCurrentRevision,
+    });
+  for (const revision of [1, 2]) {
+    const url = `https://${fixture.host}/edit${revision}`;
+    trusted.set(url, ep.secret);
+    const proof = await ep.challenge(url);
+    await ep.check(proof);
+    await ep.activate(proof, revision).expect(200);
+    if (revision === 1) {
+      await patch(false).expect(204);
+      await db.query(
+        "UPDATE receiver_proofs SET issued_at=issued_at-interval '2 minutes',last_activation_test_at=NULL WHERE endpoint_id=$1",
+        [ep.id],
+      );
+    }
+  }
+  for (const expected of [undefined, 2]) {
+    await patch(true, expected).expect(412);
+    await subscribe(expected).expect(412);
+  }
+  const state = await a.agent.get(root + "/dashboard").expect(200);
+  expect(state.body.endpoints).toContainEqual(
+    expect.objectContaining({
+      id: ep.id,
+      enabled: false,
+      types: ["edit.review"],
+      revision: 3,
+      recipient: fixture.host,
+    }),
+  );
+  // Use a different signed-in account, with member access only for this check.
+  const {
+    rows: [member],
+  } = await db.query(
+    `INSERT INTO memberships(organization_id,user_id,role)
+     SELECT $1,user_id,'member' FROM memberships WHERE organization_id=$2 AND role='owner'
+     RETURNING user_id`,
+    [a.org, b.org],
+  );
+  try {
+    const view = await b.agent.get(root + "/dashboard").expect(200);
+    const route = view.body.endpoints.find(
+      (row: { id: string }) => row.id === ep.id,
+    );
+    expect(route).toMatchObject({ verifiedDestination: true });
+    expect(route).not.toHaveProperty("recipient");
+    expect(route).not.toHaveProperty("revision");
+    await b.agent
+      .patch(ep.path)
+      .set(header)
+      .send({ enabled: true, expectedCurrentRevision: 3 })
+      .expect(404);
+  } finally {
+    await db.query(
+      "DELETE FROM memberships WHERE organization_id=$1 AND user_id=$2",
+      [a.org, member.user_id],
+    );
+  }
+  await patch(true, 3).expect(204);
+  await subscribe(3).expect(201);
+  await patch(false, 2).expect(204);
+});
 it("does not upgrade verification-only host permission into permission to send signed POSTs", async () => {
   const ep = await endpoint(verificationOnly, "proof.only");
   const url = `https://${fixture.host}/verification-only`;

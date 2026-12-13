@@ -9,7 +9,14 @@ import {
 import { Activity, ArrowRight, Waypoints, Webhook, Radio } from "lucide-react";
 import { Workspace } from "./workspace";
 import { AccountId } from "./account-id";
-import { api, ApiError, inventory, message, type Org } from "./client";
+import {
+  api,
+  ApiError,
+  createResource,
+  inventory,
+  message,
+  type Org,
+} from "./client";
 import type { Submission, SubmissionRecovery } from "./send-event";
 function Brand() {
   return (
@@ -156,16 +163,10 @@ export default function Page() {
     try {
       if (screen === "org") {
         if (!userId) throw new Error("Reload to confirm your account.");
-        const result = await api<{ id: string }>(
-          "/v1/organizations",
-          "POST",
-          {
-            name: form.get("name"),
-          },
-          undefined,
-          { expectedUser: userId },
-        );
-        await load(result.id);
+        const result = await createResource("/v1/organizations", userId, {
+          name: String(form.get("name")).trim(),
+        });
+        if (result) await load(result.id);
       } else {
         await api(
           signup ? "/api/auth/sign-up/email" : "/api/auth/sign-in/email",

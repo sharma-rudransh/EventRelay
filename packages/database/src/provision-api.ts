@@ -9,7 +9,11 @@ const grants = {
   session: authModel,
   account: authModel,
   verification: authModel,
-  organizations: { SELECT: "*", INSERT: "name", UPDATE: "roster_version" },
+  organizations: {
+    SELECT: "*",
+    INSERT: "name,creation_actor,creation_request",
+    UPDATE: "roster_version",
+  },
   memberships: {
     SELECT: "*",
     INSERT: "organization_id,user_id,role",
@@ -27,7 +31,8 @@ const grants = {
   },
   endpoints: {
     SELECT: "*",
-    INSERT: "organization_id",
+    INSERT:
+      "organization_id,enabled,https_setup,creation_actor,creation_request,creation_type",
     UPDATE: "enabled,current_revision,retired_at,retirement_receipt",
   },
   destination_revisions: {

@@ -37,7 +37,8 @@ function openEnvelope(
   }
 }
 function sample(key: Buffer, revision: number) {
-  const body = '{"type":"eventrelay.signing.test","data":{}}';
+  const body =
+    '{"control":"signing-sample","type":"eventrelay.signing.test","data":{}}';
   return {
     status: 200,
     body: {

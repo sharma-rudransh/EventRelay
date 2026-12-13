@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import request from "supertest";
 import { expect, it, vi } from "vitest";
@@ -7,6 +7,33 @@ import { migrate } from "../../packages/database/src/migrate.ts";
 import { provisionApi } from "../../packages/database/src/provision-api.ts";
 import { withCluster } from "../restore/postgres.ts";
 import { installBefore } from "./previous-schema.ts";
+
+it("extends creation grants only for the installation's registered API role on 026", async () => {
+  await withCluster(async (db) => {
+    await installBefore(db, "027");
+    await db.query("CREATE ROLE eventrelay_api LOGIN NOINHERIT");
+    await db.query(`GRANT INSERT(name) ON organizations TO eventrelay_api;
+      GRANT INSERT(organization_id) ON endpoints TO eventrelay_api;
+      INSERT INTO api_login_identity(cluster_id,database_oid,login_oid)
+      SELECT system_identifier,(SELECT oid FROM pg_database WHERE datname=current_database()),'eventrelay_api'::regrole FROM pg_control_system()`);
+    await migrate(db);
+    const { rows } =
+      await db.query(`SELECT table_name,column_name FROM information_schema.column_privileges
+      WHERE grantee='eventrelay_api' AND table_schema='public' AND privilege_type='INSERT'
+      ORDER BY table_name,column_name`);
+    expect(rows.map((row) => row.table_name + "." + row.column_name)).toEqual([
+      "endpoints.creation_actor",
+      "endpoints.creation_request",
+      "endpoints.creation_type",
+      "endpoints.enabled",
+      "endpoints.https_setup",
+      "endpoints.organization_id",
+      "organizations.creation_actor",
+      "organizations.creation_request",
+      "organizations.name",
+    ]);
+  });
+}, 120000);
 
 it("preserves sessions, tenant authorization and publish keys when upgrading from 022", async () => {
   await withCluster(async (db) => {
@@ -66,6 +93,24 @@ it("preserves sessions, tenant authorization and publish keys when upgrading fro
       await expect(provisionApi(db)).rejects.toThrow("unexpected authority");
       await db.query("REVOKE INSERT ON delivery_attempts FROM PUBLIC");
       const app = createApp(api, origin, authKey);
+      const user = (
+        await request(app)
+          .get("/v1/organizations")
+          .set("Cookie", owner)
+          .expect(200)
+      ).headers["x-eventrelay-user-id"];
+      const intent = {
+        ...mutation,
+        "Idempotency-Key": randomUUID(),
+        "X-EventRelay-Expected-User": user,
+      };
+      const create = () =>
+        request(app)
+          .post(base + "/endpoints")
+          .set(intent)
+          .send({ type: "paused", setup: "https" });
+      const created = await create().expect(201);
+      await create().expect(200, created.body);
       await request(app)
         .get(base + "/dashboard")
         .set("Cookie", owner)

@@ -13,6 +13,7 @@ export type Submission = {
   key: string;
   body: { type: string; data: Record<string, unknown> };
   rejection?: string;
+  proxyRefusal?: boolean;
 };
 export type SubmissionRecovery = {
   userId: string;
@@ -96,6 +97,13 @@ export function SendEvent({
         key: crypto.randomUUID(),
         body: { type: type.trim(), data },
       };
+      if (
+        new TextEncoder().encode(JSON.stringify(submission.body)).byteLength >
+        64 * 1024
+      ) {
+        setError("Event not sent: reduce the request to 64 KiB or less.");
+        return;
+      }
       update(submission);
     }
     const attempt = submission;
@@ -124,6 +132,25 @@ export function SendEvent({
           setError("The signed-in account changed. Refreshing the workspace.");
           await refreshAccount();
         }
+        return;
+      }
+      if (
+        err instanceof ApiError &&
+        err.status === 413 &&
+        err.code !== "invalid_request"
+      ) {
+        // An intermediary's current limit says nothing about an earlier send.
+        update((current) =>
+          current !== attempt
+            ? current
+            : uncertain.current
+              ? { ...attempt, proxyRefusal: true }
+              : {
+                  ...attempt,
+                  rejection:
+                    "Request too large for the proxy. Reduce the event size and try again.",
+                },
+        );
         return;
       }
       // These API responses reject this exact payload before it can be accepted.
@@ -217,6 +244,33 @@ export function SendEvent({
             Without a match, only the event is saved.
           </p>
           {error && <p role="alert">{error}</p>}
+          {pending?.proxyRefusal && (
+            <>
+              <p role="alert">
+                The proxy refused the request size. The original submission is
+                still unconfirmed. Check the event and receiver history before
+                starting over.
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      "Discard this retry? Sending again with a new key may duplicate an accepted event.",
+                    )
+                  )
+                    return;
+                  update((current) =>
+                    current === pending ? undefined : current,
+                  );
+                  reset();
+                }}
+              >
+                Discard retry and edit
+              </button>
+            </>
+          )}
           <div className="compose-actions">
             <button className="primary" disabled={busy}>
               {busy

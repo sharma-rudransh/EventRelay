@@ -332,11 +332,22 @@ paths:
           $ref: "#/components/responses/Status401"
     post:
       summary: Create an organization
+      parameters:
+        - $ref: "#/components/parameters/MutationHeader"
+        - $ref: "#/components/parameters/CreationKey"
+        - $ref: "#/components/parameters/CreationUser"
       security:
         - Session: []
       responses:
+        "200": { $ref: "#/components/responses/CreationRecovered" }
+        "412":
+          {
+            description: Missing or different expected account for creation intent.,
+          }
         "409":
-          { description: Installation or account organization limit reached }
+          {
+            description: Organization limit reached or creation request conflicts with an earlier intent.,
+          }
         "429": { $ref: "#/components/responses/Status429" }
         "500":
           $ref: "#/components/responses/InternalError"
@@ -369,8 +380,6 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 128
-      parameters:
-        - $ref: "#/components/parameters/MutationHeader"
   /v1/organizations/{org}/members:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -726,13 +735,18 @@ paths:
         "401": { $ref: "#/components/responses/Status401" }
         "404": { $ref: "#/components/responses/Status404" }
     post:
-      summary: Subscribe the controlled receiver as the owner
-      description: An organization can have up to 16 active subscriptions and 64 endpoint records including retired endpoints. At the inventory cap, creation returns 409 with error endpoint_inventory_limit. Retirement remains available and retains history.
+      summary: Create a controlled subscription or stage a paused HTTPS endpoint as the owner
+      description: Set setup to https to start paused until activation and explicit resume. Omit setup to enable the controlled receiver immediately. An organization can have up to 16 non-retired subscriptions and 64 endpoint records including retired endpoints. At the inventory cap, creation returns 409 with error endpoint_inventory_limit. Retirement remains available and retains history.
       security:
         - Session: []
       responses:
         "500":
           $ref: "#/components/responses/InternalError"
+        "200": { $ref: "#/components/responses/CreationRecovered" }
+        "412":
+          {
+            description: Missing or different expected account for creation intent.,
+          }
         "201":
           description: Subscription registered
           content:
@@ -764,6 +778,7 @@ paths:
               required:
                 - type
               properties:
+                setup: { type: string, enum: [https] }
                 type:
                   type: string
                   minLength: 1
@@ -771,6 +786,8 @@ paths:
               additionalProperties: false
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
+        - $ref: "#/components/parameters/CreationKey"
+        - $ref: "#/components/parameters/CreationUser"
   /v1/organizations/{org}/endpoints/{id}:
     parameters:
       - $ref: "#/components/parameters/org"
@@ -794,6 +811,7 @@ paths:
         "404": { $ref: "#/components/responses/Status404" }
     patch:
       summary: Pause or resume new deliveries as the owner
+      description: To resume, send the reviewed expectedCurrentRevision. Omission assumes the original controlled receiver (revision 1). Pausing always remains available.
       security:
         - Session: []
       responses:
@@ -801,6 +819,10 @@ paths:
           $ref: "#/components/responses/InternalError"
         "204":
           description: Subscription updated
+        "409":
+          description: HTTPS setup requires activation before resume.
+        "412":
+          description: Destination changed. Review the current receiver before resuming.
         "400":
           $ref: "#/components/responses/Status400"
         "401":
@@ -824,6 +846,8 @@ paths:
               required:
                 - enabled
               properties:
+                expectedCurrentRevision:
+                  { type: integer, minimum: 1, maximum: 2147483647 }
                 enabled:
                   type: boolean
       parameters:
@@ -902,7 +926,7 @@ paths:
                   expiresAt: { type: string, format: date-time }
                   secret: { type: string, pattern: "^[0-9a-f]{64}$" }
         "200":
-          description: Key change result or locally verifiable synthetic sample. A prepared sample reports its prospective revision. No network request is made.
+          description: Key change result or locally verifiable synthetic sample with top-level control set to signing-sample. A prepared sample reports its prospective revision. No network request is made.
           content:
             application/json:
               schema:
@@ -1091,6 +1115,7 @@ paths:
       - $ref: "#/components/parameters/id"
     post:
       summary: Subscribe an existing endpoint to an additional event type as the owner
+      description: Send the reviewed expectedCurrentRevision. Omission assumes revision 1.
       security: [{ Session: [] }]
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
@@ -1103,12 +1128,15 @@ paths:
               required: [type]
               additionalProperties: false
               properties:
-                { type: { type: string, minLength: 1, maxLength: 128 } }
+                type: { type: string, minLength: 1, maxLength: 128 }
+                expectedCurrentRevision:
+                  { type: integer, minimum: 1, maximum: 2147483647 }
       responses:
         "201":
           { description: Subscription created; returns endpoint id and type. }
         "200":
           { description: Already subscribed; returns the same id and type. }
+        "412": { description: Destination changed. Review before subscribing. }
         "400": { $ref: "#/components/responses/Status400" }
         "401": { $ref: "#/components/responses/Status401" }
         "403": { $ref: "#/components/responses/Status403" }
@@ -1331,7 +1359,7 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 2147483647
-                  description: Reject a new replay with 409 if routing changed after review. The delivery always retains its original revision.
+                  description: Required for a new replay to a historical destination. A stale revision returns 409. Omission asserts the original destination is still current. An accepted replay can still be confirmed.
       parameters:
         - $ref: "#/components/parameters/MutationHeader"
   /v1/organizations/{org}/dashboard:
@@ -1388,6 +1416,16 @@ components:
       scheme: bearer
       description: Organization key issued with either events:read or events:publish scope.
   parameters:
+    CreationKey:
+      name: Idempotency-Key
+      in: header
+      description: Optional UUID for this creation. Reuse it with the same expected account and details to recover the original ID. Scoped to the account and, for endpoints, the organization. Changed details return 409.
+      schema: { type: string, format: uuid }
+    CreationUser:
+      name: X-EventRelay-Expected-User
+      in: header
+      description: Required when Idempotency-Key is supplied. Use the account ID from X-EventRelay-User-ID on GET /v1/organizations.
+      schema: { type: string }
     InventoryCursor:
       name: after
       in: query
@@ -1487,6 +1525,11 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    CreationRecovered:
+      description: Previously committed creation confirmed. This does not re-enable a paused or retired endpoint.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Id" }
     Status413:
       description: Request body too large, or the serialized event envelope exceeds 64 KiB after JSON normalization.
       content:
@@ -1821,6 +1864,17 @@ components:
                 type: boolean
               types: { type: array, items: { type: string } }
               verifiedDestination: { type: boolean }
+              awaitingActivation: { type: boolean }
+              revision:
+                {
+                  type: integer,
+                  description: Current destination revision for owners.,
+                }
+              recipient:
+                {
+                  type: string,
+                  description: Controlled receiver label or HTTPS host for owners.,
+                }
         detail:
           type: object
           required:

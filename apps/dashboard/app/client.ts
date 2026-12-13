@@ -37,6 +37,9 @@ export type Snapshot = {
     types?: string[];
     enabled: boolean;
     verifiedDestination?: boolean;
+    awaitingActivation?: boolean;
+    revision?: number;
+    recipient?: string;
   }[];
   detail: {
     id: string;
@@ -144,6 +147,52 @@ export function ownerAction(user: string | null) {
     if (!user) throw new Error("Reload to confirm your account.");
     return api<T>(path, method, body, undefined, { expectedUser: user });
   };
+}
+// Persist only creation intent, never a session or a credential. A retry in
+// this tab must recover the committed resource even after navigation/reload.
+export async function createResource(
+  path: string,
+  user: string | null,
+  body: { name: string } | { type: string; setup?: "https" },
+) {
+  if (!user) throw new Error("Reload to confirm your account.");
+  const slot = JSON.stringify(["creation", user, path]);
+  const content = JSON.stringify(body);
+  const previous = sessionStorage.getItem(slot);
+  let key: string;
+  if (previous) {
+    const pending = JSON.parse(previous);
+    if (pending.content === content) key = pending.key;
+    else {
+      if (
+        !window.confirm(
+          "A previous creation is unconfirmed. Check your inventory first. Start a different request and discard the previous retry?",
+        )
+      )
+        return;
+      key = crypto.randomUUID();
+    }
+  } else key = crypto.randomUUID();
+  const saved = JSON.stringify({ content, key });
+  sessionStorage.setItem(slot, saved);
+  function clear() {
+    if (sessionStorage.getItem(slot) === saved) sessionStorage.removeItem(slot);
+  }
+  try {
+    const result = await api<{ id: string }>(path, "POST", body, undefined, {
+      expectedUser: user,
+      key,
+    });
+    clear();
+    return result;
+  } catch (error) {
+    if (error instanceof ApiError && [400, 409].includes(error.status)) clear();
+    if (!(error instanceof ApiError) || error.status >= 500)
+      throw new Error(
+        "Creation unconfirmed. Retry with the same details in this tab to check or finish it.",
+      );
+    throw error;
+  }
 }
 export function message(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";
