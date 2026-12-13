@@ -7,6 +7,7 @@ COPY apps/api/package.json apps/api/
 COPY apps/mock-receiver/package.json apps/mock-receiver/
 COPY packages/database/package.json packages/database/
 RUN npm ci --ignore-scripts
+COPY LICENSE ./
 COPY apps/dashboard ./apps/dashboard
 RUN npm run build:dashboard
 
@@ -17,6 +18,7 @@ COPY apps/api/package.json apps/api/
 COPY apps/mock-receiver/package.json apps/mock-receiver/
 COPY packages/database/package.json packages/database/
 RUN npm ci --omit=dev --ignore-scripts
+COPY LICENSE ./
 COPY apps/api/src ./apps/api/src
 COPY apps/mock-receiver/src ./apps/mock-receiver/src
 COPY apps/worker/src ./apps/worker/src

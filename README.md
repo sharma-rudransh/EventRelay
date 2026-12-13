@@ -318,3 +318,9 @@ npm.cmd test
 ```
 
 Git checks out text files with LF line endings on Windows, Linux and macOS. Run `npm run format` to apply Prettier. GitHub Actions checks formatting, types and tests on pull requests and pushes to main. The HTTP tests exercise both Express apps on temporary ports.
+
+## License
+
+EventRelay's code and documentation are available under the [MIT License](LICENSE). Keep the copyright and permission notice with copies or substantial portions of the software.
+
+Third-party components retain their own licenses. The dashboard serves the project license at `/licenses/eventrelay.txt` and notices for Lucide (including Feather), Next.js, React, React DOM, Recharts and Tailwind CSS at `/licenses/dashboard.txt`. The [IBM Plex Sans](apps/dashboard/public/licenses/ibm-plex-sans.txt) and [IBM Plex Mono](apps/dashboard/public/licenses/ibm-plex-mono.txt) fonts use the SIL Open Font License 1.1.

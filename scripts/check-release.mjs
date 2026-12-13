@@ -264,10 +264,15 @@ async function checkRelease() {
       "utf8",
     ),
   ]);
-  for (const path of [
-    "/",
-    "/licenses/ibm-plex-sans.txt",
-    "/licenses/ibm-plex-mono.txt",
+  for (const [path, expected] of [
+    ["/", /EventRelay/],
+    ["/licenses/eventrelay.txt", /MIT License[\s\S]+EventRelay contributors/],
+    [
+      "/licenses/dashboard.txt",
+      /Lucide Icons and Contributors[\s\S]+Cole Bemis/,
+    ],
+    ["/licenses/ibm-plex-sans.txt", /SIL OPEN FONT LICENSE/i],
+    ["/licenses/ibm-plex-mono.txt", /SIL OPEN FONT LICENSE/i],
   ]) {
     const response = await fetch(env.BETTER_AUTH_URL + path, {
       headers: { Connection: "close" },
@@ -275,7 +280,7 @@ async function checkRelease() {
     });
     assert.equal(response.status, 200, path);
     const body = await response.text();
-    assert.match(body, path === "/" ? /EventRelay/ : /SIL OPEN FONT LICENSE/i);
+    assert.match(body, expected, path);
   }
   // Kill the Node child of the container init, not the container via Docker
   // stop/kill: an operator stop deliberately suppresses automatic restart.
