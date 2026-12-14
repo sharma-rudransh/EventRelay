@@ -13,32 +13,28 @@ import { browserHeaders, dashboardHeaders } from "./browser-security.ts";
 import { revocableSignOut } from "./sign-out.ts";
 import { sessionListLimit } from "./session-list-limit.ts";
 
-export function createApp(
+const peerHeader = "x-eventrelay-socket-ip";
+
+export function createAuth(
   database: Pool,
   baseURL: string,
   secret: string,
-  {
-    allowSignup = false,
-    isDraining = () => false,
-    logger = apiLogger,
-    dashboard = fileURLToPath(new URL("../../dashboard/out/", import.meta.url)),
-  }: {
-    allowSignup?: boolean;
-    isDraining?: () => boolean;
-    logger?: Pick<Logger, "error" | "warn">;
-    dashboard?: string;
-  } = {},
+  mode: "closed" | "open" | "bootstrap",
+  logger: Pick<Logger, "error" | "warn"> = apiLogger,
 ) {
   if (secret.length < 32)
     throw new Error(
       "Set BETTER_AUTH_SECRET to a random secret of at least 32 characters",
     );
-  const peerHeader = "x-eventrelay-socket-ip";
-  const auth = betterAuth({
+  return betterAuth({
     database,
     baseURL,
     secret,
-    emailAndPassword: { enabled: true, disableSignUp: !allowSignup },
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: mode === "closed",
+      autoSignIn: mode !== "bootstrap",
+    },
     plugins: [revocableSignOut(logger)],
     hooks: {
       before: sessionListLimit(),
@@ -110,6 +106,31 @@ export function createApp(
       },
     },
   });
+}
+
+export function createApp(
+  database: Pool,
+  baseURL: string,
+  secret: string,
+  {
+    allowSignup = false,
+    isDraining = () => false,
+    logger = apiLogger,
+    dashboard = fileURLToPath(new URL("../../dashboard/out/", import.meta.url)),
+  }: {
+    allowSignup?: boolean;
+    isDraining?: () => boolean;
+    logger?: Pick<Logger, "error" | "warn">;
+    dashboard?: string;
+  } = {},
+) {
+  const auth = createAuth(
+    database,
+    baseURL,
+    secret,
+    allowSignup ? "open" : "closed",
+    logger,
+  );
   const app = express();
   app.disable("x-powered-by");
   app.use((_req, res, next) => {

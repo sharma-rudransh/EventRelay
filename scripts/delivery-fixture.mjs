@@ -8,6 +8,7 @@ export async function checkDelivery(
   origin,
   {
     body = { type: "smoke.check", data: { check: true } },
+    credentials,
     signal,
     exercise = async (publish, verifyDelivery) =>
       verifyDelivery(await publish()),
@@ -28,16 +29,16 @@ export async function checkDelivery(
     assert.equal(response.status, expected, path);
     return response;
   }
-  const signup = await post(
-    "/api/auth/sign-up/email",
-    {
+  const login = await post(
+    credentials ? "/api/auth/sign-in/email" : "/api/auth/sign-up/email",
+    credentials ?? {
       name: "Delivery check",
       email: `smoke-${randomUUID()}@example.test`,
       password: randomBytes(32).toString("hex"),
     },
     200,
   );
-  const cookie = signup.headers
+  const cookie = login.headers
     .getSetCookie()
     .map((value) => value.split(";")[0])
     .join("; ");

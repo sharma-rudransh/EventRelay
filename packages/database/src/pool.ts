@@ -15,7 +15,10 @@ const timeouts = {
   },
 };
 
-export function createPool(service?: keyof typeof timeouts): Pool {
+export function createPool(
+  service?: keyof typeof timeouts,
+  { singleSession = false } = {},
+): Pool {
   for (const key of [
     "PGHOST",
     "PGPORT",
@@ -26,8 +29,18 @@ export function createPool(service?: keyof typeof timeouts): Pool {
     if (!process.env[key])
       throw new Error(`Set ${key} before connecting to PostgreSQL`);
   }
+  let connected = false;
   const pool = new Pool({
-    max: 5,
+    max: singleSession ? 1 : 5,
+    // A replacement connection cannot inherit a session advisory lock.
+    // Reject it before pg hands it to the caller, including an auth adapter.
+    ...(singleSession && {
+      idleTimeoutMillis: 0,
+      onConnect() {
+        if (connected) throw Error("Lost the original PostgreSQL session");
+        connected = true;
+      },
+    }),
     connectionTimeoutMillis: 5000,
     ...(service && timeouts[service]),
   });
