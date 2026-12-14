@@ -10,13 +10,23 @@ npm run demo
 
 On Windows PowerShell use `npm.cmd run demo`. Docker needs access to the base images and npm packages on its first build. The demo uses generated credentials, loopback ports and a separate Compose project. It does not require a local `.env`, account or installed npm packages.
 
-Look for **two different HTTP results**: `202` means the API saved the event and its matching delivery; `receiver HTTP 200` means the worker reached the controlled receiver and recorded its response. The demo provisions an owner, organization, `order.created` subscription and scoped keys, publishes the same submission twice, and checks that it produced one event ID and one delivery. The output includes setup time and elapsed time from publish to observing the receiver response. These are walkthrough timings, not capacity measurements. On completion the demo removes its containers, volumes and app image.
+The demo creates an owner, organization, `order.created` subscription and scoped keys. It submits the same event twice and checks for one event ID and one delivery. Look for three results:
+
+| Output                    | What it confirms                                                      |
+| ------------------------- | --------------------------------------------------------------------- |
+| `publish HTTP 202`        | The API saved the event and its matching delivery.                    |
+| `same-key retry HTTP 200` | The API returned the original event ID.                               |
+| `receiver HTTP 200`       | The worker reached the controlled receiver and recorded its response. |
+
+The output includes setup time and elapsed time from publish to observing the receiver response. These are walkthrough timings, not capacity measurements. On completion the demo removes its containers, volumes and app image.
+
+If startup fails, check that Docker is running and can access the images and packages. Retry with `npm run demo` after cleanup. To diagnose a recurring failure, inspect the log path printed beside `Demo Compose build` or `Demo Compose up` **while the command runs**. Cleanup removes that log.
 
 Press Ctrl+C to cancel. If the terminal closes during startup, run the **recovery command** printed at startup from the same checkout once Docker is available. Keep `tmp/quickstart` until cleanup finishes: the run record there lets recovery wait for an active build or startup, then prevents another startup for that project. If the wait times out, rerun the command. The demo keeps its original named Docker context; if you use `DOCKER_HOST` directly, restore the same connection settings for recovery. Cleanup checks the daemon ID and removes only the demo project and image. It is safe to rerun on the original daemon.
 
 ## Publish on a stack you keep
 
-Start the [local stack](../README.md#run-locally), sign in as an owner and open **Endpoints**. Add an enabled subscription for `order.created` **before** publishing. Under **API keys**, create an `events:publish` key and supply it to your shell as `EVENTRELAY_PUBLISH_KEY`. Keep it out of source files and shell history.
+Choose the [persistent installation](../README.md#run-locally), sign in as an owner and open **Endpoints**. If you haven't already, add a **Controlled receiver** subscription for `order.created` and make sure it is enabled **before** publishing. Under **API keys**, enter a name, select **Publish events** (`events:publish`) and choose **Create key**. Save the token immediately and supply it to your shell as `EVENTRELAY_PUBLISH_KEY`. Keep it out of source files and shell history.
 
 The examples below send [the same JSON](../examples/order-created.json). Pick a submission key **once per intended event**. Both clients use the API's same idempotency namespace: with the same organization, key and content, the first call returns `202` and the next returns `200` with the original event ID. Changing the content while reusing the key returns `409`.
 
