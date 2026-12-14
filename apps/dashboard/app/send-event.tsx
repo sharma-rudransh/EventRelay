@@ -5,13 +5,18 @@ import {
   useState,
   type FormEvent,
   type Dispatch,
+  type Ref,
   type SetStateAction,
 } from "react";
 import { api, ApiError, message } from "./client";
+import { EventTypeField } from "./event-type-field";
+import { eventName } from "./display";
+import { EventData, eventData, initialEditor, type Editor } from "./event-data";
 
 export type Submission = {
   key: string;
   body: { type: string; data: Record<string, unknown> };
+  editor: Editor;
   rejection?: string;
   proxyRefusal?: boolean;
 };
@@ -22,11 +27,17 @@ export type SubmissionRecovery = {
 };
 
 export function SendEvent({
+  types,
+  recipients,
+  panelRef,
   root,
   inspect,
   recovery,
   refreshAccount,
 }: {
+  types: string[];
+  recipients: (type: string) => string[] | null;
+  panelRef: Ref<HTMLDetailsElement>;
   root: string;
   inspect: (id: string) => void;
   recovery: SubmissionRecovery;
@@ -35,9 +46,8 @@ export function SendEvent({
   const { current: draft, update } = recovery;
   const pending = draft?.rejection ? undefined : draft;
   const [type, setType] = useState(draft?.body.type ?? "");
-  const [text, setText] = useState(() =>
-    JSON.stringify(draft?.body.data ?? {}),
-  );
+  const [editor, setEditor] = useState(() => draft?.editor ?? initialEditor());
+  const matches = recipients(type.trim());
   const [error, setError] = useState(
     pending
       ? "The previous submission is unconfirmed. Retry to check its outcome."
@@ -65,36 +75,20 @@ export function SendEvent({
     if (sending.current || accepted) return;
     let submission = pending;
     if (!submission) {
-      let data;
-      try {
-        data = JSON.parse(text, (_key, value: unknown) => {
-          if (
-            typeof value === "number" &&
-            (!Number.isFinite(value) ||
-              (Number.isInteger(value) && !Number.isSafeInteger(value)))
-          )
-            throw Error("number");
-          return value;
-        });
-      } catch {
-        setError(
-          "Enter valid JSON with numbers JavaScript can represent safely.",
-        );
+      if (!type.trim()) {
+        setError("Choose or enter an event type.");
         return;
       }
-      if (
-        !data ||
-        typeof data !== "object" ||
-        Array.isArray(data) ||
-        !type.trim()
-      ) {
-        setError(
-          'Enter an event type and a JSON object, such as {"orderId": 123}.',
-        );
+      let data;
+      try {
+        data = eventData(editor);
+      } catch (err) {
+        setError((err as Error).message);
         return;
       }
       submission = {
         key: crypto.randomUUID(),
+        editor,
         body: { type: type.trim(), data },
       };
       if (
@@ -201,13 +195,11 @@ export function SendEvent({
     setError("");
   }
   return (
-    <details className="panel send-event">
+    <details className="panel send-event" ref={panelRef}>
       <summary>Send event</summary>
       {accepted ? (
         <div className="event-compose">
-          <p role="status">
-            Event accepted: <code>{accepted}</code>
-          </p>
+          <p role="status">Event accepted: {eventName(type.trim())}</p>
           <div className="compose-actions">
             <button className="primary" onClick={() => inspect(accepted)}>
               Inspect event
@@ -217,32 +209,29 @@ export function SendEvent({
         </div>
       ) : (
         <form className="event-compose" onSubmit={send}>
-          <label>
-            Event type
-            <input
-              placeholder="order.created"
-              value={type}
-              onChange={(e) => setType(e.target.value)}
-              maxLength={128}
-              required
-              readOnly={!!pending}
-            />
-          </label>
-          <label>
-            Event data (JSON)
-            <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              rows={4}
-              spellCheck={false}
-              required
-              readOnly={!!pending}
-            />
-          </label>
-          <p>
-            Each enabled subscription matching this event type gets a delivery.
-            Without a match, only the event is saved.
-          </p>
+          <EventTypeField
+            types={types}
+            initialType={type}
+            onChange={setType}
+            readOnly={!!pending}
+          />
+          {!pending && (
+            <p className="recipient-preview" aria-live="polite">
+              {!type.trim()
+                ? "Choose an event to see where it will go."
+                : !matches
+                  ? "Checking available endpoints…"
+                  : matches.length
+                    ? `Matching endpoints: ${matches.join(", ")}`
+                    : "No enabled endpoint matches. Publishing will save this event without sending a webhook."}
+            </p>
+          )}
+          <EventData
+            editor={editor}
+            change={setEditor}
+            report={setError}
+            locked={!!pending}
+          />
           {error && <p role="alert">{error}</p>}
           {pending?.proxyRefusal && (
             <>

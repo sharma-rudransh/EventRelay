@@ -161,7 +161,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       .selectOption("retry_wait");
     await search.click();
     const retry = member.getByRole("button", {
-      name: /invoice.closed.*Next retry/,
+      name: /Invoice closed.*Next retry/,
     });
     await expect(retry).toContainText("HTTP 503");
     // A distant retry should use the idle cadence, even in the inspector.
@@ -193,7 +193,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       .selectOption("dead_letter");
     await search.click();
     await member
-      .getByRole("button", { name: /invoice.closed.*HTTP 410/ })
+      .getByRole("button", { name: /Invoice closed.*HTTP 410/ })
       .click();
     await expect(member.locator(".delivery")).toHaveCount(1);
     const memberSnapshot = await member.request.get(
@@ -202,7 +202,11 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     expect(
       (await memberSnapshot.json()).detail.deliveries[0].recipient,
     ).toBeNull();
-    await expect(member.locator(".delivery")).toContainText(id.slice(0, 8));
+    await expect(member.locator(".delivery")).toContainText(
+      "To: Invoice closed",
+    );
+    await member.getByText("Event type and IDs").click();
+    await expect(member.locator(".event-technical")).toContainText(id);
     expect(payloadReads).toBe(0);
     const disclosure = member.getByText("Event payload", { exact: true });
     // Make the session eligible for renewal. Even a late payload response
@@ -245,7 +249,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     await expect(
       member.getByText("No deliveries match these filters."),
     ).toBeVisible();
-    await expect(member.getByText(/invoice.closed/)).toHaveCount(0);
+    await expect(member.getByText(/Invoice closed/)).toHaveCount(0);
 
     await page.goto(origin);
     await page.getByRole("button", { name: "Inbox", exact: true }).click();
@@ -268,7 +272,7 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     await page.getByRole("button", { name: "Older deliveries" }).click();
     await expect(page.getByText(/Search is busy/)).toBeVisible();
     const failed = page.getByRole("button", {
-      name: /invoice.closed.*HTTP 410/,
+      name: /Invoice closed.*HTTP 410/,
     });
     await expect(failed).toBeVisible();
     expect(cursorRequests[1].url).toBe(cursorRequests[0].url);
@@ -312,10 +316,16 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
     await until.fill("2099-01-01T12:00");
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await failed.click();
-    await expect(page.locator(".inspect-title code")).toHaveText(eventId!);
+    await page.getByText("Event type and IDs").click();
+    await expect(page.locator(".event-technical > p code")).toHaveText(
+      eventId!,
+    );
     const delivery = page.locator(".delivery");
     await expect(delivery).toHaveCount(1);
-    await expect(delivery.locator("code")).toHaveText(id);
+    const deliveryId = page
+      .locator(".event-technical")
+      .getByText(id, { exact: true });
+    await expect(deliveryId).toBeVisible();
     await expect(delivery).toContainText("Controlled receiver");
     // Model a cutover while the owner is inspecting the historical failure.
     await db.query(
@@ -353,12 +363,19 @@ test("find, inspect and replay an older failed delivery after receiver recovery"
       "HTTP 410",
       "HTTP 200",
     ]);
-    await expect(delivery.locator("code")).toHaveText(id);
+    await expect(deliveryId).toBeVisible();
     await page.getByRole("button", { name: "Back to results" }).click();
     await expect(
       page.getByText("No deliveries match these filters."),
     ).toBeVisible();
     await expect(eventType).toHaveValue("invoice.closed");
+    const cleared = page.waitForRequest((r) => {
+      const url = new URL(r.url());
+      return url.pathname.endsWith("/deliveries") && !url.search;
+    });
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await cleared;
+    await expect(eventType).toHaveValue("");
   } finally {
     try {
       await Promise.all([peer.close(), page.close()]);

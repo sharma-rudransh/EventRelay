@@ -277,8 +277,16 @@ export function ApiKeys({
     <div className="key-management">
       <section className="panel">
         <div className="panel-head">
-          <h2>Create a key</h2>
+          <h2>
+            <KeyRound size={18} />
+            Create a key
+          </h2>
         </div>
+        {!issued && (
+          <p className="panel-note">
+            Give an application one permission. Save the token when it appears.
+          </p>
+        )}
         {!issued && (
           <form className="inline-form key-form" onSubmit={create}>
             <label>
@@ -385,7 +393,10 @@ export function ApiKeys({
                   <small>Recovered key</small>
                 )}
                 <small>
-                  {k.scope} · <code>{k.id}</code>
+                  {k.scope === "events:publish"
+                    ? "Publish events"
+                    : "Read events"}{" "}
+                  · <code>{k.id}</code>
                 </small>
                 <small>
                   Created {new Date(k.createdAt).toLocaleString()}

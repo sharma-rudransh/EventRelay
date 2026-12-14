@@ -4,17 +4,21 @@ Open the dashboard at your installation's `BETTER_AUTH_URL` (locally, <http://12
 
 ## Set up a subscription
 
-Sign in with your bootstrap account, or create one while signup is open. When registration is closed, the sign-in page shows a notice instead of a signup link. Accounts without memberships can **Create organization** or [join an existing team](#manage-access). Existing members go straight to their workspace; the organization switcher appears for accounts with multiple memberships.
+Sign in with your bootstrap account, or create one while signup is open. When registration is closed, the sign-in page shows a notice instead of a signup link. Accounts without memberships can **Create organization** or [join an existing team](#manage-access). Existing members go straight to their workspace. Select the organization name in the sidebar to switch, create or join an organization. On a phone, open **Menu** first.
 
 As an owner, open **Endpoints**, enter an event type such as `order.created`, choose **Controlled receiver** and select **Add endpoint**. Pausing a subscription excludes it from new deliveries. Previously queued deliveries keep their destination.
 
-For a new HTTPS receiver, choose **HTTPS setup (paused)** in **Endpoints**. [Verify and activate the receiver](receiver-verification.md#activate-for-future-events) on an operator-approved host after [installing its signing key](endpoint-signing.md#owner-workflow), review the destination and revision, then resume. Events published while paused are not backfilled. Already accepted deliveries keep their original URL through retry and replay.
+Open **Manage** (**View** for members) to see subscriptions or go to **View deliveries**. **Technical details** shows the full endpoint and organization IDs and exact event types. **Rename endpoint** sets a [personal label for this tab](operator-privacy.md#what-sign-out-clears); it does not change routing.
+
+For a new HTTPS receiver, choose **HTTPS setup (paused)** in **Endpoints**. [Verify and activate the receiver](receiver-verification.md#activate-for-future-events) on an operator-approved host after [installing its signing key](endpoint-signing.md#owner-workflow). Before you resume a verified endpoint or add a subscription to it, check the full active URL and revision in the confirmation prompt. Events published while paused are not backfilled. Already accepted deliveries keep their original URL through retry and replay.
 
 ## Send an event
 
-As an organization owner, open **Events → Send event**, enter an event type and a JSON object, and select **Publish event**. No API key is needed. To see a delivery, first add an enabled subscription for that type under **Endpoints**. **Inspect event** opens the saved event and its delivery attempts.
+As an organization owner, open **Events → Send event**. Choose a suggested type or enter its exact identifier. Check the matching endpoints before selecting **Publish event**. The preview uses the last dashboard update; routing uses enabled subscriptions at publish time. An event with no matches is still saved. No API key is needed.
 
-**Overview** summarizes deliveries for the latest 24 events. **Events** shows delivery states and the latest six attempts per delivery. Expand **Event payload** to fetch the body after a new membership check. Closing it, changing events, hiding the tab or losing the dashboard connection clears the displayed payload. Reconnecting refreshes delivery metadata while keeping the selected event.
+Add text, number or yes/no fields, or select **Edit JSON** for a nested object. Use text for IDs with leading zeros or large integers. Leave the initial row blank to send `{}`. **Inspect event** opens the saved event and its delivery attempts.
+
+**Overview** defaults to the latest 24 events. Use **Delivery counts by event** for a text breakdown of the chart. In **Events**, filter by event name, exact type or ID. The inspector shows the latest six attempts per delivery. Expand **Event type and IDs** for exact identifiers or **Event payload** to fetch the body after a new membership check. Closing the payload, changing events, hiding the tab or losing the dashboard connection clears the displayed body. Reconnecting refreshes delivery metadata while keeping the selected event.
 
 Visible dashboards normally wait two seconds between polls. Pending or processing deliveries in the selected event shorten the wait to 250 ms. For scheduled retries, the dashboard uses the earliest remaining wait reported by PostgreSQL, bounded between 250 ms and two seconds. Hidden tabs pause polling.
 
@@ -30,7 +34,7 @@ Recovery stays in memory. After a reload or explicit sign-out, the original subm
 
 ## Failure Lab and Inbox
 
-In **Failure Lab**, select an active endpoint and run **Temporary failure**. With matching worker and receiver versions, the receiver returns 503 for attempt one and 200 for a later attempt. If the first worker lease expires before the request is sent, the receiver can see attempt two first. Check the recorded HTTP statuses to confirm the scenario. **Permanent rejection** returns 410 and produces a dead letter. Owners can run one scenario per request and replay a dead letter. Members can inspect events and full payloads in their own organization. Lab runs use the normal tenant rate and queue limits.
+In **Failure Lab**, select an enabled controlled receiver and run **Temporary failure**. With matching worker and receiver versions, the receiver returns 503 for attempt one and 200 for a later attempt. If the first worker lease expires before the request is sent, the receiver can see attempt two first. Check the recorded HTTP statuses to confirm the scenario. **Permanent rejection** returns 410 and produces a dead letter. Owners can run one scenario per request and replay a dead letter. Members can inspect events and full payloads in their own organization. Lab runs use the normal tenant rate and queue limits.
 
 In the dashboard, open **Inbox** to find deliveries beyond the 24 recent events. It opens on dead letters. Choose **Scheduled retries** to see the latest result and next retry time, or **All statuses** to look up a delivery after it succeeds. Choose **Search** to apply filters; time filters use event creation time in your local time zone, including the start and excluding the end. Open a result to inspect that delivery’s attempts. An owner can replay an eligible dead letter from the inspector. **Back to results** refreshes the same page and filters, so a recovered delivery leaves the dead-letter list.
 
@@ -38,7 +42,7 @@ A replay keeps the delivery ID and original destination. A receiver that still r
 
 ## Manage access
 
-**Manage teammates in the dashboard:** Open **Team** to copy your account ID. If you haven’t joined a workspace yet, use **Copy ID** on the organization setup screen. An owner can paste that ID into **Team → Add member**. Use **Check for workspace access** on the setup screen, or reload an existing workspace to update the organization picker. To offboard someone, check their full ID in the roster, choose **Remove**, then **Confirm removal**. If the roster changed, review the refreshed list before deciding again.
+Open **Team** to copy your account ID. If you haven’t joined a workspace yet, use **Copy ID** on the organization setup screen. An owner can paste that ID into **Team → Add member**. Use **Check for workspace access** on the setup screen, or **Create or join organization → Join → Check for access** in the organization picker. To offboard someone, check their full ID in the roster, choose **Remove**, then **Confirm removal**. If the roster changed, review the refreshed list before deciding again.
 
 Members can read full event payloads. Removing a teammate does not revoke shared credentials. Review [operator privacy](operator-privacy.md) and [offboarding](api.md#team-membership).
 

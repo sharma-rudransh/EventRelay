@@ -50,6 +50,7 @@ test("a late size rejection restores an editable draft without clearing the othe
   await page.goto("/");
   await open();
   await type.fill("first.event");
+  await page.getByRole("button", { name: "Edit JSON" }).click();
   await page
     .getByLabel("Event data (JSON)")
     .fill(JSON.stringify({ note: "x".repeat(64000) }));
@@ -118,6 +119,7 @@ test("checks UTF-8 bytes and preserves ambiguous retries on a proxy size refusal
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByText("Send event", { exact: true }).click();
   await page.getByLabel("Event type", { exact: true }).fill("orders");
+  await page.getByRole("button", { name: "Edit JSON" }).click();
   const data = page.getByLabel("Event data (JSON)");
   const publish = page.getByRole("button", { name: "Publish event" });
   await data.fill(JSON.stringify({ value: "é".repeat(33000) }));
@@ -231,7 +233,7 @@ test("a double click, lost response and retry keep one submission; Send another 
     expect(req.headers().authorization).toBeUndefined();
     expect(req.postDataJSON()).toEqual({
       type: "order.created",
-      data: { id: 42 },
+      data: { id: 42, code: "00042", paid: false },
     });
     if (keys.length === 1) {
       await gate;
@@ -251,8 +253,33 @@ test("a double click, lost response and retry keep one submission; Send another 
   const events = page.getByRole("button", { name: "Events", exact: true });
   await events.click();
   await page.getByText("Send event", { exact: true }).click();
-  await page.getByLabel("Event type", { exact: true }).fill("order.created");
-  await page.getByLabel("Event data (JSON)").fill('{"id":42}');
+  await page
+    .getByLabel("Choose event type")
+    .selectOption({ label: "Order created" });
+  await expect(page.getByLabel("Event type", { exact: true })).toHaveValue(
+    "Order created",
+  );
+  await expect(page.getByText(/No enabled endpoint matches/)).toBeVisible();
+  await page.getByLabel("Field name 1").fill("id");
+  await page.getByLabel("Value 1").fill("42");
+  await page.getByLabel("Type 1", { exact: true }).selectOption("number");
+  const add = page.getByRole("button", { name: "Add field" });
+  await add.click();
+  await page.getByLabel("Field name 2").fill("id");
+  await page.getByLabel("Value 2").fill("00042");
+  await page.getByRole("button", { name: "Publish event" }).click();
+  await expect(page.locator(".event-compose").getByRole("alert")).toContainText(
+    "used twice",
+  );
+  expect(keys).toHaveLength(0);
+  await page.getByLabel("Field name 2").fill("code");
+  await add.click();
+  await page.getByLabel("Field name 3").fill("paid");
+  await page.getByLabel("Type 3", { exact: true }).selectOption("boolean");
+  await page.getByLabel("Value 3").selectOption("false");
+  await page.getByRole("button", { name: "Edit JSON" }).click();
+  await page.getByRole("button", { name: "Use fields" }).click();
+  await expect(page.getByLabel("Value 2")).toHaveValue("00042");
   try {
     await page
       .getByRole("button", { name: "Publish event", exact: true })
