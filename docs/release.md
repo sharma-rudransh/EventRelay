@@ -2,7 +2,7 @@
 
 ## Independent operator walkthrough
 
-Start from a fresh checkout on a test installation. Use the prerequisites in [Run locally](../README.md#run-locally), a same-host dashboard proxy, and a receiver you control on a public IPv4 hostname with trusted HTTPS on port 443. You need to be able to change its GET and POST handlers. The one-command demo uses an internal receiver and does not exercise this path.
+Start from a fresh checkout on a test installation. Use the prerequisites in [manual installation](installation.md), a same-host dashboard proxy, and a receiver you control on a public IPv4 hostname with trusted HTTPS on port 443. You need to be able to change its GET and POST handlers. The one-command demo uses an internal receiver and does not exercise this path.
 
 1. **Install and sign in.** Follow the [HTTPS setup](self-hosted-https.md). Before starting the API and workers, configure the [endpoint wrapping key](endpoint-signing.md#operator-setup) and put the receiver's exact hostname in both `EVENTRELAY_RECEIVER_HOSTS` and `EVENTRELAY_DELIVERY_HOSTS`. Check `/ready` through the dashboard origin, bootstrap the owner, close signup and sign in again. Record cold setup time separately.
 2. **Connect your receiver.** Open the browser developer tools’ **Network** panel. In **Endpoints**, select **HTTPS setup (paused)** and add `order.created`. Select the `POST /v1/organizations/{org}/endpoints` request. Copy the full organization ID from its URL and the endpoint ID from the `id` field in the response. Use those IDs in [endpoint signing](endpoint-signing.md#owner-workflow) to install the key, then [prove ownership and activate the URL](receiver-verification.md). The GET must return the issued proof; the signed activation POST must succeed without applying a business effect. Confirm the active URL and revision, then choose **Resume** in **Endpoints**. Events published while paused are not backfilled.
@@ -16,7 +16,7 @@ For the release record, note the revision, elapsed times, and the observed resul
 
 Use the [local setup](../README.md#run-locally) and open the dashboard at <http://127.0.0.1:3000>. This demo runs on your computer and needs no hosted services.
 
-1. Sign in with an existing demo account, or temporarily open local signup as described in the setup guide to create one. Create an organization. Under **Endpoints**, add a subscription for `demo.created`.
+1. Sign in with your bootstrap account or [create an account manually](account-recovery.md#manual-account-creation). Create an organization if you need one. Under **Endpoints**, add a controlled receiver subscription for `demo.created`.
 2. Open **Failure Lab**, select that endpoint and run **Temporary failure**. Under **Observed attempts**, look for **Matched**: HTTP 503 on attempt 1, then HTTP 200 on the automatic retry. If the first attempt was abandoned without a recorded response, a later 200 means the delivery succeeded but the experiment is **Inconclusive**.
 3. Run **Permanent rejection**. In **Events**, inspect the HTTP 410 and the dead letter. The owner can replay it. An endpoint configured to reject will reject the replay as well.
 4. Switch the browser offline after a snapshot loads. Restore connectivity and check that **Live** returns and the selected event stays visible.
@@ -33,7 +33,7 @@ Each organization can keep up to 64 endpoint records in total, including paused 
 
 ## Roll back the worker login on a retained cluster
 
-Use this procedure only if a rollback would leave the restricted `eventrelay_worker` login unused, for example when returning to a worker that predates migration 022. Keep the migrated database, its grants and the `worker_login_identity` row. For a new cluster use [installation restore](installation-restore.md) instead. A password rotation between versions that both use the restricted login needs only the [normal upgrade procedure](../README.md#run-locally).
+Use this procedure only if a rollback would leave the restricted `eventrelay_worker` login unused, for example when returning to a worker that predates migration 022. Keep the migrated database, its grants and the `worker_login_identity` row. For a new cluster use [installation restore](installation-restore.md) instead. A password rotation between versions that both use the restricted login needs only the [normal upgrade procedure](installation.md#runtime-logins-and-password-rotation).
 
 ### Before switching versions
 
@@ -69,7 +69,7 @@ docker compose --profile app run --rm --no-deps provision-worker node packages/d
 
 Reactivation requires the same registered role, no login, no password and no remaining worker sessions. It checks the expected privileges, schema and password expiry before committing `LOGIN` and the replacement password together. A failed check rolls the change back. If the response was lost, check `rolcanlogin` in `pg_roles` and review the role with the administrator before retrying. The command refuses an already active login. PostgreSQL cannot compare a replacement password with a cleared one; generate a new value.
 
-Start the [core services](../README.md#run-locally) with the matching receiver and signing configuration. Before reopening writes, confirm readiness and check a signed delivery at the receiver. Compare the original delivery IDs and attempts in the Inbox. Review expired deadlines and replay eligible dead letters as owner. Keep cleanup off through the rollback window.
+Start the [core services](installation.md#start-the-services) with the matching receiver and signing configuration. Before reopening writes, confirm readiness and check a signed delivery at the receiver. Compare the original delivery IDs and attempts in the Inbox. Review expired deadlines and replay eligible dead letters as owner. Keep cleanup off through the rollback window.
 
 **Automated rehearsal:** With Node 24, installed dependencies and the local `postgres:18` image, run `npx --no-install vitest run tests/upgrade/worker-login.test.ts`. The tests use disposable clusters. They cover a populated upgrade, an intentionally open session, rejection of the old password, failed reactivation under privilege or schema drift, and a signed `503` followed by `200` on the same delivery after reactivation.
 

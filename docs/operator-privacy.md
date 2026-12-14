@@ -4,7 +4,7 @@ The operator of each installation decides who can use it, where data goes and ho
 
 ## Before the first event
 
-1. Restrict access to the intended operators. Registration is closed by default. [Create the first owner](account-recovery.md#bootstrap-the-first-workspace) privately, close signup again and check that `GET /api/registration` returns `{"open":false}`. Existing accounts can still sign in.
+1. Restrict access to the intended operators. The [local bootstrap](account-recovery.md#bootstrap-the-first-workspace) keeps registration closed. If you [create accounts manually](account-recovery.md#manual-account-creation), close signup again. Check that `GET /api/registration` returns `{"open":false}`. Existing accounts can still sign in.
 2. Decide who may see **full event payloads**. Both owners and members can request them, including events from before they joined. Dashboard polling omits bodies, but expanding **Event payload** fetches one after a fresh membership check.
 3. Give publishers an `events:publish` key. An `events:read` key can retrieve the full event by ID without a browser session. Removing a member blocks their next workspace request but leaves shared keys active. [Revoke keys separately](account-recovery.md#restore-a-members-workspace-access).
 4. Send only the fields the receiver needs. Use synthetic events for demonstrations. Keep secrets and personal details out of event types, labels and idempotency keys. Event bodies can describe people who have no EventRelay account.
