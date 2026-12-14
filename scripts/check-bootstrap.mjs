@@ -119,6 +119,22 @@ async function smoke() {
   );
   assert.equal(counts(), "0|0");
   const original = fingerprint();
+  if (process.platform === "win32") {
+    // Check the OS result independently of the setup helper. Never put
+    // credentials in a file that inherits permissions from the checkout.
+    run(
+      "powershell.exe",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$ErrorActionPreference = 'Stop'
+       $acl = Get-Acl -LiteralPath .env
+       $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+       $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+       if (-not $acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+           $rules[0].IdentityReference -ne $user) { exit 1 }`,
+    );
+  }
   await bootstrap({
     ...options,
     account(password) {

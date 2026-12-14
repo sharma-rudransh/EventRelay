@@ -32,6 +32,30 @@ function seal(text) {
   return `# EventRelay bootstrap ${createHash("sha256").update(text).digest("hex")}\n${text}`;
 }
 
+function windowsEnvironment(root, input) {
+  const result = spawnSync(
+    join(
+      process.env.SystemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    ),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-File",
+      join(root, "scripts", "bootstrap-env.ps1"),
+      ...(input === undefined ? ["-Check"] : []),
+    ],
+    { cwd: root, input, timeout: 15000 },
+  );
+  if (result.status !== 0 || result.error)
+    throw Error(
+      "Cannot ensure a private .env. Check Windows PowerShell and file permissions. See docs/account-recovery.md.",
+    );
+}
+
 function configuration(template, project, apiPort, pgPort) {
   let text = template
     .replaceAll("\r\n", "\n")
@@ -159,11 +183,10 @@ export async function bootstrap({
           "Found existing installation volumes. Recover the original .env before starting.",
         );
       const template = readFileSync(join(root, ".env.example"), "utf8");
-      writeFileSync(file, configuration(template, project, apiPort, pgPort), {
-        flag: "wx",
-        mode: 0o600,
-        flush: true,
-      });
+      const contents = configuration(template, project, apiPort, pgPort);
+      if (process.platform === "win32") windowsEnvironment(root, contents);
+      else
+        writeFileSync(file, contents, { flag: "wx", mode: 0o600, flush: true });
       console.log(
         "Created private .env. Keep a secure backup with your installation data.",
       );
@@ -173,6 +196,7 @@ export async function bootstrap({
       throw Error(
         "Existing .env is manual or modified. Follow the manual Compose instructions in README.md.",
       );
+    if (process.platform === "win32") windowsEnvironment(root);
     const { name, services } = config(".env");
     const api = services.api.environment;
     if (
