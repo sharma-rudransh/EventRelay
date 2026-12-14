@@ -41,12 +41,25 @@ export async function checkTeamFlow(
   await expect(member.getByRole("region", { name: "Team roster" })).toHaveCount(
     0,
   );
-  const other = await member.request.post("/v1/organizations", {
-    headers: { "X-EventRelay-Request": "1" },
-    data: { name: "Separate workspace" },
+  const picker = member.getByRole("combobox", {
+    name: "Organization",
+    exact: true,
   });
-  expect(other.status()).toBe(201);
-  const { id } = await other.json();
+  const original = await picker.inputValue();
+  await picker.click();
+  await member
+    .getByRole("option", { name: /Create or join organization/ })
+    .click();
+  const orgDialog = member.getByRole("dialog");
+  await orgDialog.getByLabel("Organization name").fill("Separate workspace");
+  await button(member, "Create organization").click();
+  await expect(member.locator(".org-name")).toHaveText("Separate workspace");
+  const id = await picker.inputValue();
+  expect(id).not.toBe(original);
+  await expect(button(member, "API keys")).toBeVisible();
+  await picker.selectOption(original);
+  await expect(button(member, "API keys")).toHaveCount(0);
+  await expect(picker).toHaveValue(original);
   await owner.screenshot({ path: test.info().outputPath("team-desktop.png") });
   await owner.setViewportSize({ width: 375, height: 812 });
   await row.getByRole("button").click();
@@ -98,6 +111,19 @@ export async function checkTeamFlow(
     (await member.request.get(`/v1/organizations/${id}/dashboard`)).status(),
   ).toBe(200);
   await owner.setViewportSize({ width: 1440, height: 900 });
+  await member.setViewportSize({ width: 390, height: 844 });
+  await button(member, "Menu").click();
+  await picker.selectOption("add");
+  await button(member, "Join").click();
+  await expect(orgDialog.getByLabel("Your account ID")).toHaveValue(memberId);
+  await button(member, "Check for access").click();
+  await expect(orgDialog.getByText(/No new access yet/)).toBeVisible();
   await add();
+  await button(member, "Check for access").click();
+  await expect(orgDialog).toHaveCount(0);
+  await expect(member.locator(".mobile-org")).toHaveText("Private workspace");
+  await button(member, "Menu").click();
+  await expect(picker).toHaveValue(original);
+  await expect(button(member, "API keys")).toHaveCount(0);
   return id as string;
 }

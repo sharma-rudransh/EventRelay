@@ -10,17 +10,19 @@ export function TeamRoster({
   accountId,
   offline,
   resetSession,
+  reviewKeys,
 }: {
   root: string;
   accountId: string;
   offline: boolean;
   resetSession: () => Promise<void>;
+  reviewKeys: () => void;
 }) {
   const path = root + "/members";
   const [cursor, setCursor] = useState<Cursor>({});
   const [page, setPage] = useState<Roster | null>(null);
   const [loadError, setLoadError] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<React.ReactNode>("");
   const [target, setTarget] = useState("");
   const [confirm, setConfirm] = useState("");
   const [saving, setSaving] = useState(false);
@@ -82,9 +84,16 @@ export function TeamRoster({
       );
       setTarget("");
       setNotice(
-        add
-          ? "Member added."
-          : "Member removed. Shared API keys remain active until revoked.",
+        add ? (
+          "Member added."
+        ) : (
+          <>
+            Member removed. Shared API keys remain active until revoked.{" "}
+            <button className="link" onClick={reviewKeys}>
+              Review API keys
+            </button>
+          </>
+        ),
       );
       browse({});
     } catch (e) {
@@ -177,9 +186,12 @@ export function TeamRoster({
           <ul className="team-list">
             {page.items.map((m) => (
               <li key={m.userId}>
-                <div className="team-person">
+                <div
+                  className="team-person"
+                  data-initial={Array.from(m.name.trim())[0]}
+                >
                   <strong>{m.name}</strong>
-                  <small>{m.role}</small>
+                  <small>{m.role === "owner" ? "Owner" : "Member"}</small>
                   <code>{m.userId}</code>
                 </div>
                 {confirm === m.userId ? (

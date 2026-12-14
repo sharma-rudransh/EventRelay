@@ -1,7 +1,9 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
 import { ChevronRight } from "lucide-react";
-import { api, ApiError, message, shortId } from "./client";
+import { api, ApiError, message } from "./client";
+import { eventName, statusName } from "./display";
+import { EventTypeField } from "./event-type-field";
 
 type Item = {
   id: string;
@@ -19,11 +21,13 @@ const uuid = "[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
 const dateTime = (value: string) => new Date(value).toLocaleString();
 
 function ResultsPage({
+  endpoints,
   url,
   inspect,
   older,
   resetSession,
 }: {
+  endpoints: Map<string, string>;
   url: string;
   inspect: (item: Item) => void;
   older: (cursor: string) => void;
@@ -95,28 +99,30 @@ function ResultsPage({
       {page.items.map((item) => (
         <button
           type="button"
-          className="event-row"
+          className="event-row inbox-row"
           key={item.id}
           onClick={() => inspect(item)}
         >
           <span className="event-identity">
-            <strong>{item.eventType}</strong>
-            <small>
-              Delivery {shortId(item.id)} · Endpoint {shortId(item.endpointId)}
-            </small>
-            <small>Created {dateTime(item.eventCreatedAt)}</small>
-            <small>
+            <strong title={item.eventType}>{eventName(item.eventType)}</strong>
+            <small>{dateTime(item.eventCreatedAt)}</small>
+          </span>
+          <span className="inbox-attempt">
+            <span>
               {item.attemptCount}{" "}
               {item.attemptCount === 1 ? "attempt" : "attempts"}
               {item.lastAttempt &&
-                ` · ${item.lastAttempt.httpStatus !== null ? `HTTP ${item.lastAttempt.httpStatus}` : (item.lastAttempt.outcome ?? "In progress")}`}
+                ` · ${item.lastAttempt.httpStatus !== null ? `HTTP ${item.lastAttempt.httpStatus}` : statusName(item.lastAttempt.outcome ?? "in_progress")}`}
+            </span>
+            <small>
+              To: {endpoints.get(item.endpointId) ?? "Previous endpoint"}
             </small>
             {item.nextAttemptAt && (
               <small>Next retry: {dateTime(item.nextAttemptAt)}</small>
             )}
           </span>
           <span className={"badge signal " + item.state}>
-            {item.state.replaceAll("_", " ")}
+            {statusName(item.state)}
           </span>
           <ChevronRight size={16} aria-hidden="true" />
         </button>
@@ -133,20 +139,31 @@ function ResultsPage({
 }
 
 export function DeliveryInbox({
+  initialEndpoint,
+  endpoints,
+  types,
   root,
   inspect,
   inspecting,
   resetSession,
 }: {
+  initialEndpoint: string;
+  endpoints: Map<string, string>;
+  types: string[];
   root: string;
   inspect: (item: Item) => void;
   inspecting: boolean;
   resetSession: () => Promise<void>;
 }) {
-  const [filters, setFilters] = useState("status=dead_letter");
+  const [filters, setFilters] = useState(
+    initialEndpoint
+      ? new URLSearchParams({ endpointId: initialEndpoint }).toString()
+      : "status=dead_letter",
+  );
   const [positions, setPositions] = useState<string[]>([]);
   const [validation, setValidation] = useState("");
   const [revision, refresh] = useState(0);
+  const [target, setTarget] = useState(initialEndpoint);
   function search(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const query = new URLSearchParams();
@@ -167,8 +184,11 @@ export function DeliveryInbox({
       setValidation("The end time must be later than the start time.");
       return;
     }
+    applyFilters(query.toString());
+  }
+  function applyFilters(filters: string) {
     setValidation("");
-    setFilters(query.toString());
+    setFilters(filters);
     setPositions([]);
     refresh((v) => v + 1);
   }
@@ -185,8 +205,11 @@ export function DeliveryInbox({
         <div className="inbox-fields">
           <label>
             Status
-            <select name="status" defaultValue="dead_letter">
-              <option value="dead_letter">Dead letters</option>
+            <select
+              name="status"
+              defaultValue={initialEndpoint ? "" : "dead_letter"}
+            >
+              <option value="dead_letter">Failed deliveries</option>
               <option value="retry_wait">Scheduled retries</option>
               <option value="">All statuses</option>
               <option value="delivered">Delivered</option>
@@ -195,19 +218,27 @@ export function DeliveryInbox({
               <option value="canceled">Canceled</option>
             </select>
           </label>
+          <EventTypeField types={types} filter />
           <label>
-            Event type
-            <input
-              name="eventType"
-              placeholder="Any event type"
-              maxLength={128}
-            />
+            Endpoint
+            <select
+              value={target}
+              name={target === "custom" ? undefined : "endpointId"}
+              onChange={(e) => setTarget(e.target.value)}
+            >
+              <option value="">All endpoints</option>
+              {[...endpoints].map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+              {target && target !== "custom" && !endpoints.has(target) && (
+                <option value={target}>Previous endpoint</option>
+              )}
+              <option value="custom">Enter an endpoint ID</option>
+            </select>
           </label>
-          <button className="primary">Search</button>
-        </div>
-        <details>
-          <summary>Filter by ID or time</summary>
-          <div className="inbox-fields">
+          {target === "custom" && (
             <label>
               Endpoint ID
               <input
@@ -215,8 +246,29 @@ export function DeliveryInbox({
                 placeholder="Endpoint UUID"
                 pattern={uuid}
                 title="Enter a complete endpoint UUID"
+                required
               />
             </label>
+          )}
+          <button className="primary">Search</button>
+          <button
+            type="button"
+            onClick={(event) => {
+              const form = event.currentTarget.form!;
+              form.reset();
+              setTarget("");
+              form.querySelector<HTMLSelectElement>(
+                'select[name="status"]',
+              )!.value = "";
+              applyFilters("");
+            }}
+          >
+            Clear filters
+          </button>
+        </div>
+        <details>
+          <summary>Filter by ID or time</summary>
+          <div className="inbox-fields">
             <label>
               Delivery ID
               <input
@@ -249,6 +301,7 @@ export function DeliveryInbox({
       </div>
       {!inspecting && (
         <ResultsPage
+          endpoints={endpoints}
           key={url + ":" + revision}
           url={url}
           inspect={inspect}

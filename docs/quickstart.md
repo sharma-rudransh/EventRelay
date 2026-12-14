@@ -51,7 +51,7 @@ In PowerShell, use `curl.exe` (8.x) in a single line:
 curl.exe -sS -i http://127.0.0.1:3000/v1/events -H "Authorization: Bearer $env:EVENTRELAY_PUBLISH_KEY" -H "Idempotency-Key: order-42-created-v1" --json "@examples/order-created.json"
 ```
 
-Open **Events**, select that ID and inspect the delivery attempt for HTTP 200. If there are no deliveries, check the subscription type and whether it was enabled when the event was published. To use a different port, change the curl URL or set `EVENTRELAY_ORIGIN` for Node. On a timeout or `429`, retain the same payload and submission key; respect `Retry-After`. Generate a fresh key only for a distinct event.
+Open **Events**, paste the ID into **Filter recent events**, select the match and check the delivery attempt for HTTP 200. **Event type and IDs** shows the full identifiers. If there are no deliveries, check the subscription type and whether it was enabled when the event was published. To use a different port, change the curl URL or set `EVENTRELAY_ORIGIN` for Node. On a timeout or `429`, retain the same payload and submission key; respect `Retry-After`. Generate a fresh key only for a distinct event.
 
 ## Publish reliably after a business transaction
 

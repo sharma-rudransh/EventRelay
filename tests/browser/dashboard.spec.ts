@@ -67,6 +67,69 @@ test("a lost endpoint creation response reuses its request ID after reload", asy
   expect(ids[0]).toBeTruthy();
   expect(ids).toEqual([ids[0], ids[0]]);
 });
+test("the switcher recovers a lost creation on a later organization page", async ({
+  page,
+}) => {
+  const [first, created] = [randomUUID(), randomUUID()].sort();
+  const keys: string[] = [];
+  const headers = { "X-EventRelay-User-ID": "owner" };
+  await page.route("**/v1/organizations", (r) => {
+    const request = r.request();
+    if (request.method() === "POST") {
+      expect(request.headers()["x-eventrelay-expected-user"]).toBe("owner");
+      keys.push(request.headers()["idempotency-key"]);
+      return keys.length === 1
+        ? r.abort()
+        : r.fulfill({ json: { id: created } });
+    }
+    return r.fulfill({
+      headers: { ...headers, "X-EventRelay-Next": first },
+      json: [{ id: first, name: "First", role: "member" }],
+    });
+  });
+  await page.route(`**/organizations?after=${first}`, (r) =>
+    r.fulfill({
+      headers,
+      json: [{ id: created, name: "Billing", role: "owner" }],
+    }),
+  );
+  await page.route("**/dashboard*", (r) =>
+    r.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: r.request().url().includes(created) ? "owner" : "member",
+        events: [],
+        detail: null,
+        endpoints: [],
+      },
+    }),
+  );
+  await page.goto("/");
+  const picker = page.getByRole("combobox", {
+    name: "Organization",
+    exact: true,
+  });
+  for (let i = 0; i < 2; i++) {
+    await picker.selectOption("add");
+    await page.getByLabel("Organization name").fill("Billing");
+    await page.getByRole("button", { name: "Create organization" }).click();
+    if (!i) {
+      await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+        "Retry with the same name",
+      );
+      await page.reload();
+    }
+  }
+  await expect(picker).toHaveValue(created);
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  await expect(page.getByRole("button", { name: "API keys" })).toBeVisible();
+  await picker.selectOption("first");
+  await expect(picker).toHaveValue(first);
+  await expect(page.getByRole("button", { name: "API keys" })).toHaveCount(0);
+  await picker.selectOption("next");
+  await expect(picker).toHaveValue(created);
+});
 test("an open subscription form does not silently follow a receiver cutover", async ({
   page,
 }) => {
@@ -101,7 +164,9 @@ test("an open subscription form does not silently follow a receiver cutover", as
   await page.getByRole("button", { name: "Endpoints", exact: true }).click();
   const manage = page.getByRole("button", { name: "Manage endpoint orders" });
   await manage.click();
-  await page.getByLabel("Additional event type").fill("payments");
+  await page
+    .getByLabel("Additional event type", { exact: true })
+    .fill("payments");
   revision = 3;
   await expect(page.getByText(/Destination changed/)).toBeVisible();
   const subscribe = page.getByRole("button", {
@@ -109,10 +174,55 @@ test("an open subscription form does not silently follow a receiver cutover", as
     exact: true,
   });
   await expect(subscribe).toBeDisabled();
-  await manage.click();
+  await page.getByRole("button", { name: "Close endpoint" }).click();
   await manage.click();
   await expect(subscribe).toBeEnabled();
-  await expect(page.getByLabel("Additional event type")).toHaveValue("");
+  await expect(
+    page.getByLabel("Additional event type", { exact: true }),
+  ).toHaveValue("");
+  const writes: unknown[] = [];
+  const reviews: string[] = [];
+  await page.route("**/endpoints/orders/verification", (r) => {
+    expect(r.request().headers()["x-eventrelay-expected-user"]).toBe("owner");
+    return r.fulfill({
+      json: {
+        activeDestination: { revision: 3, url: "https://example.test/current" },
+        candidate: { url: "https://example.test/pending" },
+      },
+    });
+  });
+  await page.route(/\/endpoints\/orders(\/subscriptions)?$/, (r) => {
+    expect(r.request().headers()["x-eventrelay-expected-user"]).toBe("owner");
+    writes.push(r.request().postDataJSON());
+    return r.fulfill({ status: 204 });
+  });
+  page.on("dialog", async (dialog) => {
+    reviews.push(dialog.message());
+    if (reviews.length === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await page
+    .getByLabel("Additional event type", { exact: true })
+    .fill("payments");
+  await subscribe.click();
+  await expect(subscribe).toBeEnabled();
+  expect(writes).toEqual([]);
+  await subscribe.click();
+  await expect(page.getByText("Subscribed to Payments.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Resume Orders" }).click();
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      { type: "payments", expectedCurrentRevision: 3 },
+      { enabled: true, expectedCurrentRevision: 3 },
+    ]);
+  expect(reviews).toHaveLength(3);
+  for (const review of reviews) {
+    expect(review).toContain("https://example.test/current");
+    expect(review).toContain("Revision 3");
+    expect(review).not.toContain("pending");
+  }
 });
 for (const populated of [false, true])
   test(`expired receipt returns to the original endpoint with ${populated ? "populated" : "empty"} history`, async ({
@@ -175,7 +285,7 @@ for (const populated of [false, true])
       page.getByRole("button", { name }).click();
     await click(/^Endpoints$/);
     await click(/View retired endpoints/);
-    await click(/^invoice/);
+    await click(/^Invoice/);
     await page.getByText("Canceled deliveries", { exact: false }).click();
     await click(/Inspect delivery/);
     await expect(page.getByText("Loading event…")).toBeVisible();
@@ -210,6 +320,122 @@ test("an account without a workspace can retry sign-out after a failure", async 
   await expect(page.getByText(/Could not confirm sign-out/)).toBeVisible();
   await logout.click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+});
+test("overview shortcuts open the first send and mobile navigation returns focus", async ({
+  page,
+}) => {
+  const org = randomUUID();
+  await page.route("**/v1/organizations", (route) =>
+    route.fulfill({
+      headers: { "X-EventRelay-User-ID": "owner" },
+      json: [{ id: org, name: "Dispatch", role: "owner" }],
+    }),
+  );
+  await page.route(`**/${org}/dashboard*`, (route) =>
+    route.fulfill({
+      json: {
+        viewerId: "owner",
+        viewerRole: "owner",
+        endpoints: [
+          {
+            id: randomUUID(),
+            type: "invoice.created",
+            enabled: true,
+            verifiedDestination: true,
+          },
+        ],
+        events: [],
+        detail: null,
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Send first event" }).click();
+  await expect(page.getByLabel("Event type", { exact: true })).toBeFocused();
+  await page.getByLabel("Choose event type").selectOption("invoice.created");
+  await expect(
+    page.getByText("Matching endpoints at last refresh: Invoice created"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Add field" }).click();
+  for (const width of [390, 1024]) {
+    await page.setViewportSize({ width, height: 480 });
+    const sidebar = page.locator(".sidebar");
+    const before = await sidebar.boundingBox();
+    await page.mouse.move(width - 70, 350);
+    await page.mouse.wheel(0, 500);
+    await expect
+      .poll(() => page.locator(".body").evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(0);
+    expect(await sidebar.boundingBox()).toEqual(before);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await page.locator(".body").evaluate((el) => (el.scrollTop = 0));
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  await menu.click();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await page.getByRole("button", { name: "Endpoints", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Endpoints", exact: true }),
+  ).toBeFocused();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+});
+test("the overview opens the selected failed event even when other events are newer", async ({
+  page,
+}) => {
+  const org = randomUUID();
+  const events = ["order.created", "ticket.opened", "invoice.paid"].map(
+    (type, i) => ({
+      id: randomUUID(),
+      type,
+      created_at: new Date(Date.now() - i * 10000).toISOString(),
+      delivered: i === 0 ? 1 : 0,
+      dead: i === 0 ? 0 : 1,
+      active: 0,
+      total: 1,
+    }),
+  );
+  await page.route("**/v1/organizations", (route) =>
+    route.fulfill({
+      headers: { "X-EventRelay-User-ID": "member" },
+      json: [{ id: org, name: "Dispatch", role: "member" }],
+    }),
+  );
+  await page.route(`**/${org}/dashboard*`, (route) => {
+    const requested =
+      events.find((e) => route.request().url().includes(e.id)) ?? events[0];
+    return route.fulfill({
+      json: {
+        viewerId: "member",
+        viewerRole: "member",
+        events,
+        endpoints: [],
+        detail: { ...requested, deliveries: [], lab_scenario: null },
+      },
+    });
+  });
+  await page.goto("/");
+  const spotlight = page.locator(".health-summary");
+  await expect(page.locator(".delivery-rate strong")).toHaveText("33.3%");
+  await page.getByText("Delivery counts by event").press("Enter");
+  await expect(
+    page.locator(".chart-values li").filter({ hasText: "ticket.opened" }),
+  ).toContainText("1 failed");
+  await expect(spotlight).toContainText("Ticket opened");
+  await spotlight.getByRole("button", { name: "Next event" }).click();
+  await expect(spotlight).toContainText("Invoice paid");
+  await spotlight.getByRole("button", { name: "Inspect event" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Event details" }),
+  ).toBeFocused();
+  await expect(page.locator(".event-technical")).toContainText(events[2].id);
+  await page.getByLabel("Filter recent events").fill("Order created");
+  await expect(page.locator(".event-list .event-row")).toHaveCount(1);
+  await page.locator(".event-list .event-row").click();
+  await expect(page.locator(".event-technical")).toContainText(events[0].id);
 });
 test("closed registration is visible above the sign-in form on a phone", async ({
   page,
@@ -347,12 +573,43 @@ async function retireAfterDrain(page: Page) {
   });
   await endpoints.click();
   await page
-    .getByRole("button", { name: "Manage endpoint lab.reject" })
+    .getByRole("button", { name: "Manage endpoint Permanent rejection" })
     .click();
-  await page.getByLabel("Additional event type").fill("order.paid");
+  const drawer = page.getByRole("dialog");
+  await expect(
+    drawer.getByText("Permanent rejection", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(drawer.locator("code").first()).not.toBeVisible();
+  await drawer.getByRole("button", { name: "Rename endpoint" }).click();
+  await drawer.getByLabel("Personal name").fill("Warehouse");
+  await drawer.getByRole("button", { name: "Save name" }).click();
+  await expect(drawer.getByRole("status")).toHaveText(
+    "Name saved for this tab.",
+  );
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await endpoints.click();
+  await page.getByRole("button", { name: "Manage endpoint Warehouse" }).click();
+  const lookup = page.waitForResponse((r) =>
+    r.url().includes("/deliveries?endpointId="),
+  );
+  await drawer.getByRole("button", { name: "View deliveries" }).click();
+  expect((await lookup).status()).toBe(200);
+  await expect(
+    page.locator('select[name="endpointId"] option:checked'),
+  ).toHaveText("Warehouse");
+  await expect(
+    page.getByRole("combobox", { name: "Status", exact: true }),
+  ).toHaveValue("");
+  await endpoints.click();
+  await page.getByRole("button", { name: "Manage endpoint Warehouse" }).click();
+  await page
+    .getByLabel("Additional event type", { exact: true })
+    .fill("order.paid");
   await page.getByRole("button", { name: "Subscribe", exact: true }).click();
   await expect(
-    page.getByText("lab.reject, order.paid", { exact: true }),
+    drawer.getByRole("listitem").filter({ hasText: "Order paid" }),
   ).toBeVisible();
   await page.getByText("Retire this endpoint", { exact: true }).click();
   await page
@@ -365,7 +622,7 @@ async function retireAfterDrain(page: Page) {
   await page.reload();
   await endpoints.click();
   await page.getByRole("button", { name: "View retired endpoints" }).click();
-  await page.getByRole("button", { name: /lab.reject, order.paid/ }).click();
+  await page.getByRole("button", { name: "Warehouse" }).click();
   await expect(summary).toBeVisible();
 }
 
@@ -451,6 +708,7 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await page.getByText("Send event", { exact: true }).click();
   await page.getByLabel("Event type", { exact: true }).fill("lab.reject");
+  await page.getByRole("button", { name: "Edit JSON" }).click();
   // The first validation response is lost. The same payload is definitively
   // rejected on retry and must be editable before sending a corrected event.
   const dataField = page.getByLabel("Event data (JSON)");
@@ -496,7 +754,9 @@ test("ordinary publishes cannot select lab behavior, and pausing a subscription 
   await page
     .getByRole("button", { name: "Inspect event", exact: true })
     .click();
-  await expect(page.locator(".inspect-title code")).toHaveText(committedId);
+  await expect(page.locator(".event-technical > p code")).toHaveText(
+    committedId,
+  );
   await expect(page.getByText("HTTP 200", { exact: true })).toBeVisible();
   const { events } = await (await request.get(`${path}/dashboard`)).json();
   expect(events).toHaveLength(3);
@@ -521,7 +781,7 @@ test("signed receiver fails, retries successfully, then the console catches up a
   await page.getByRole("button", { name: "Create an account" }).click();
   await page.getByLabel("Your name", { exact: true }).fill("Lab owner");
   await page.getByLabel("Email").fill(randomUUID() + "@example.test");
-  await page.getByLabel("Password").fill(password());
+  await page.getByLabel("Password", { exact: true }).fill(password());
   await page
     .getByRole("button", { name: "Create account", exact: true })
     .click();
@@ -551,12 +811,27 @@ test("signed receiver fails, retries successfully, then the console catches up a
     .getByRole("button", { name: "Manage endpoints", exact: true })
     .click();
   await page
-    .getByRole("textbox", { name: "Event type", exact: true })
-    .fill("order.created");
+    .getByRole("combobox", { name: "Choose event type" })
+    .selectOption({ label: "Order created" });
   await page.getByRole("button", { name: "Add endpoint" }).click();
-  await page.getByRole("button", { name: "Pause order.created" }).click();
-  await page.getByRole("button", { name: "Resume order.created" }).click();
+  await page.getByRole("button", { name: "Pause Order created" }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Event type", exact: true }),
+  ).toHaveValue("");
+  await page.getByRole("button", { name: "Resume Order created" }).click();
   await page.getByRole("button", { name: "Failure Lab", exact: true }).click();
+  const scenario = page.getByRole("combobox", {
+    name: "Scenario",
+    exact: true,
+  });
+  await expect(
+    page.getByRole("heading", { name: "The retry succeeds" }),
+  ).toBeVisible();
+  await scenario.selectOption("reject");
+  await expect(
+    page.getByRole("heading", { name: "Delivery stops" }),
+  ).toBeVisible();
+  await scenario.selectOption("retry_once");
   await page.getByRole("button", { name: "Run scenario" }).click();
   await expect(
     page.getByRole("listitem").filter({ hasText: "Attempt 1" }),
@@ -577,15 +852,17 @@ test("signed receiver fails, retries successfully, then the console catches up a
       )
       .toBe(color);
   }
-  await expect(page.getByText("delivered", { exact: true })).toBeVisible();
-  const scenario = page.getByRole("combobox", {
-    name: "Scenario",
-    exact: true,
-  });
-  await scenario.selectOption("reject");
+  await expect(page.getByText("Delivered", { exact: true })).toBeVisible();
+  await expect(page.locator(".inspect-title strong")).toHaveText(
+    "Retry after a temporary failure",
+  );
+  await page.getByText("Event type and IDs").click();
   await expect(
-    page.getByText(/Temporary failure — Matched: HTTP 503/),
+    page.getByText("Exact event type: lab.retry_once"),
   ).toBeVisible();
+  await page.getByText("Event type and IDs").click();
+  await scenario.selectOption("reject");
+  await expect(page.getByText(/Matched: HTTP 503.*HTTP 200/)).toBeVisible();
   await scenario.selectOption("retry_once");
   await page.screenshot({
     path: test.info().outputPath("failure-lab.png"),
@@ -594,7 +871,7 @@ test("signed receiver fails, retries successfully, then the console catches up a
   await page.getByRole("button", { name: "Events", exact: true }).click();
   await expect(
     page.getByRole("combobox", { name: "Organization" }),
-  ).toHaveCount(0);
+  ).toBeVisible();
   const [{ id: org }] = await (
     await context.request.get("/v1/organizations")
   ).json();
@@ -609,6 +886,7 @@ test("signed receiver fails, retries successfully, then the console catches up a
     const navigation = await page.evaluate(() => performance.timeOrigin);
     await context.setOffline(true);
     await expect(page.getByRole("status")).toHaveText("Disconnected");
+    await page.getByText("Event type and IDs", { exact: true }).click();
     await expect(page.getByText(first, { exact: true })).toBeVisible();
     const next = await publisher.post(path + "/lab", {
       headers,
@@ -619,17 +897,18 @@ test("signed receiver fails, retries successfully, then the console catches up a
       },
     });
     expect(next.status()).toBe(202);
-    await expect(page.getByRole("button", { name: /lab\.reject/ })).toHaveCount(
-      0,
-    );
+    await expect(
+      page.getByRole("button", { name: /Permanent rejection/ }),
+    ).toHaveCount(0);
     await context.setOffline(false);
     await expect(page.getByRole("status")).toHaveText("Live");
+    await expect(page.getByText("Event payload", { exact: true })).toHaveCount(
+      1,
+    );
     await expect(page.getByText(first, { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: /lab\.reject/ }).click();
+    await page.getByRole("button", { name: /Permanent rejection/ }).click();
     await expect(page.getByText("HTTP 410", { exact: true })).toBeVisible();
-    await expect(
-      page.getByText(/Permanent rejection — Matched: HTTP 410/),
-    ).toBeVisible();
+    await expect(page.getByText(/Matched: HTTP 410/)).toBeVisible();
     await page.getByRole("button", { name: "Replay delivery" }).click();
     await expect(
       page.getByRole("listitem").filter({ hasText: "Attempt 2" }),
@@ -637,7 +916,7 @@ test("signed receiver fails, retries successfully, then the console catches up a
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(navigation);
     await page.getByRole("button", { name: "Overview", exact: true }).click();
     await expect(
-      page.getByRole("heading", { name: "Dead letters need attention" }),
+      page.getByRole("heading", { name: "1 failed delivery needs attention" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Inspect event" }).click();
     await expect(
@@ -735,7 +1014,7 @@ test("long organization names truncate and switching organizations works in both
     await expect(page.getByRole("status")).toHaveText(
       "Connecting to EventRelay…",
     );
-    await expect(page.locator(".entry-art, .sidebar")).toHaveCount(0);
+    await expect(page.locator(".gateway, .sidebar")).toHaveCount(0);
   } finally {
     resume();
   }
@@ -840,7 +1119,7 @@ test("long organization names truncate and switching organizations works in both
   await expect(selected).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(selected.locator(".nav-icon")).toHaveCSS(
     "background-color",
-    "rgb(2, 132, 199)",
+    await selected.evaluate((el) => getComputedStyle(el).color),
   );
   await page.getByRole("button", { name: "Expand sidebar" }).press("Enter");
   await expect(label).toHaveText(names[1]);
@@ -875,6 +1154,12 @@ test("members can inspect but cannot run owner actions, including a stale tab's 
       password: password(),
     };
     const user = await account(peer, credentials);
+    const staleCreation = await peer.post("/v1/organizations", {
+      headers: { ...headers, "X-EventRelay-Expected-User": owner },
+      data: { name: "Stale account" },
+    });
+    expect(staleCreation.status()).toBe(412);
+    expect(await (await peer.get("/v1/organizations")).json()).toEqual([]);
     expect((await peer.get(path + "/dashboard")).status()).toBe(404);
     await page.context().addCookies((await request.storageState()).cookies);
     const otherId = await checkTeamFlow(

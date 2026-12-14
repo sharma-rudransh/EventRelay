@@ -184,7 +184,7 @@ export async function checkHttpsInstallation(env, compose) {
       .fill("https.check");
     await page.getByRole("button", { name: "Add endpoint" }).click();
     await expect(
-      page.getByRole("button", { name: "Pause https.check" }),
+      page.getByRole("button", { name: "Pause Https check" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Events", exact: true }).click();
     await page.getByText("Send event", { exact: true }).click();
@@ -204,8 +204,9 @@ export async function checkHttpsInstallation(env, compose) {
     await page
       .getByRole("button", { name: "Inspect event", exact: true })
       .click();
+    await page.getByText("Event type and IDs", { exact: true }).click();
     await expect(
-      page.locator(".inspect-title").getByText(id, { exact: true }),
+      page.locator(".event-technical").getByText(id, { exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("listitem").filter({ hasText: "Attempt 1" }),

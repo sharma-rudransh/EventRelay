@@ -1,0 +1,160 @@
+.event-compose .recipient-preview {
+  margin-top: -10px;
+  color: var(--action);
+}
+.event-data {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding-block: 12px;
+  border-block: 1px solid var(--line);
+}
+.event-data .link {
+  justify-self: start;
+  min-height: 32px;
+}
+.event-data .flexrow + p {
+  margin-top: -10px;
+}
+.data-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) 128px auto;
+  align-items: end;
+  gap: 10px;
+}
+.data-row button {
+  min-height: 40px;
+  padding: 10px;
+}
+.data-row label {
+  font-size: 13px;
+  color: var(--muted);
+}
+.topic-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.topic-list > span {
+  font-size: 13px;
+  background: var(--paper);
+  border-radius: 8px;
+  padding: 3px 8px;
+}
+.receiver .badge.enabled {
+  --signal: var(--action);
+}
+.body:has(dialog[open]) {
+  overflow: hidden;
+}
+.endpoint-editor {
+  margin: auto 0 auto auto;
+  height: 100dvh;
+  max-height: 100dvh;
+  width: min(460px, 100%);
+  max-width: 100%;
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 22px 0 0 22px;
+  box-shadow: -12px 0 48px #28192818;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.endpoint-editor::backdrop {
+  background: #2716224d;
+  backdrop-filter: blur(2px);
+}
+.endpoint-editor > :is(header, section, form, footer, details) {
+  padding: 22px var(--space);
+  border-bottom: 1px solid var(--rule);
+}
+.endpoint-editor > header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  background: #fff6f0;
+}
+.endpoint-editor header div {
+  flex: 1;
+  min-width: 0;
+}
+.endpoint-editor header h2 {
+  font-size: 21px;
+}
+.endpoint-editor header > svg,
+.endpoint-editor li svg {
+  color: var(--action);
+}
+.endpoint-editor ul {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.endpoint-editor li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--paper);
+}
+.endpoint-editor form {
+  gap: 12px;
+}
+.endpoint-editor form > button {
+  min-height: 42px;
+}
+.endpoint-editor :is([role="status"], [role="alert"]) {
+  margin: 14px var(--space);
+  padding: 12px;
+  background: var(--selected);
+  border-radius: 10px;
+  font-size: 14px;
+}
+.endpoint-editor :is(footer, details, section) p {
+  font-size: 14px;
+  color: var(--muted);
+  margin-block: 10px;
+}
+.endpoint-editor > details {
+  border-top: 0;
+}
+.endpoint-editor > footer {
+  border: 0;
+}
+.endpoint-editor footer .link {
+  color: var(--muted);
+  padding: 0;
+}
+@media (max-width: 960px) {
+  .data-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+  .data-row label:first-child {
+    grid-column: 1/-1;
+  }
+  .data-row + .data-row {
+    border-top: 1px solid var(--rule);
+    padding-top: 12px;
+  }
+}
+@media (max-width: 700px) {
+  .endpoint-editor {
+    border-radius: 0;
+  }
+  .data-row {
+    gap: 8px;
+  }
+  .data-row label:nth-child(2) {
+    grid-column: 1/-1;
+  }
+  .data-row label:nth-child(3) {
+    grid-column: 1/3;
+  }
+  .receiver button {
+    flex: auto;
+  }
+}

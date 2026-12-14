@@ -6,7 +6,8 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { Activity, ArrowRight, Waypoints, Webhook, Radio } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { Brand } from "./brand";
 import { Workspace } from "./workspace";
 import { AccountId } from "./account-id";
 import {
@@ -18,17 +19,10 @@ import {
   type Org,
 } from "./client";
 import type { Submission, SubmissionRecovery } from "./send-event";
-function Brand() {
-  return (
-    <span className="brand">
-      <span className="brand-symbol">
-        <Waypoints size={22} />
-      </span>
-      EventRelay
-    </span>
-  );
-}
+
 export default function Page() {
+  const [showPassword, setShowPassword] = useState(false);
+  const [expired, setExpired] = useState(false);
   const [compact, setCompact] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const [submissions, setSubmissions] = useState(
@@ -76,6 +70,24 @@ export default function Page() {
       setError("");
       try {
         let result = await inventory<Org>("/v1/organizations", after);
+        // Organization IDs are sorted by UUID. A newly created workspace
+        // can land beyond the first page; keep the cursor for that page.
+        while (
+          preferred &&
+          request === generation.current &&
+          result.userId === position.current.user &&
+          result.next &&
+          result.next > after &&
+          result.next < preferred
+        ) {
+          after = result.next;
+          result = await inventory<Org>(
+            "/v1/organizations",
+            after,
+            undefined,
+            result.userId ?? undefined,
+          );
+        }
         if (
           after &&
           (!result.list.length || result.userId !== position.current.user)
@@ -101,6 +113,8 @@ export default function Page() {
       } catch (e) {
         if (request !== generation.current) return;
         if (e instanceof ApiError && e.status === 401) {
+          setExpired(position.current.user !== null);
+          setShowPassword(false);
           setUserId(null);
           setOrgs(null);
           setSignup(false);
@@ -168,6 +182,7 @@ export default function Page() {
         });
         if (result) await load(result.id);
       } else {
+        setShowPassword(false);
         await api(
           signup ? "/api/auth/sign-up/email" : "/api/auth/sign-in/email",
           "POST",
@@ -195,6 +210,7 @@ export default function Page() {
   }
   const signout = async () => {
     await api("/api/auth/sign-out", "POST", {});
+    position.current = { after: "", user: null };
     channel.current?.postMessage("changed");
     setSubmissions(new Map());
     await load();
@@ -249,52 +265,41 @@ export default function Page() {
               void load(undefined, false, id === "next" && next ? next : "");
             else setOrg(id);
           }}
+          refreshOrganizations={load}
           signout={signout}
           resetSession={load}
         />
       </div>
     );
   return (
-    <main className="entry">
-      <section className="entry-art">
+    <main className="gateway">
+      {" "}
+      <section className="entry-form" aria-labelledby="form-heading">
         <Brand />
-        <div className="route-art" aria-hidden="true">
-          <Radio />
-          <i />
-          <Activity />
-          <i />
-          <Webhook />
-        </div>
-        <div>
-          <small>DEVELOPER CONSOLE</small>
-          <h1>
-            Webhook
-            <br />
-            operations.
-          </h1>
-        </div>
-      </section>
-      <section className="entry-form">
         {screen === "error" ? (
           <>
-            <h2>Connection unavailable</h2>
+            <h1 id="form-heading">Connection unavailable</h1>
             <p role="alert">{error}</p>
             <button onClick={() => void load()}>Try again</button>
             {exit}
           </>
         ) : (
           <>
-            <h2>
+            <h1 id="form-heading">
               {screen === "org"
                 ? "Name your organization"
                 : signup
                   ? "Create an account"
                   : "Sign in"}
-            </h2>
+            </h1>
+            {screen === "auth" && expired && !signup && (
+              <p className="notice" role="alert">
+                Your session ended. Sign in again to continue.
+              </p>
+            )}
             {screen === "auth" && registration === "closed" ? (
               <p className="notice registration-notice" role="status">
                 <strong>New account registration is closed.</strong>
-                Already have an account? Sign in below.
               </p>
             ) : (
               <p className="muted">
@@ -304,10 +309,13 @@ export default function Page() {
                     ? "Sign in below. Refresh the page to check signup availability."
                     : signup
                       ? "Start with your personal account. Next, you’ll name your organization."
-                      : "Access your delivery console."}
+                      : "Open your webhook delivery console."}
               </p>
             )}
-            <form key={screen} onSubmit={submit}>
+            <form
+              key={screen === "auth" && signup ? "signup" : screen}
+              onSubmit={submit}
+            >
               {(signup || screen === "org") && (
                 <label>
                   {screen === "org" ? "Organization name" : "Your name"}
@@ -330,21 +338,32 @@ export default function Page() {
                       required
                       name="email"
                       type="email"
+                      placeholder="you@company.com"
                       autoComplete="email"
                     />
                   </label>
-                  <label>
-                    Password
+                  <div className="password">
+                    <label htmlFor="password">Password</label>
                     <input
+                      id="password"
                       required
                       name="password"
-                      type="password"
+                      type={showPassword ? "text" : "password"}
                       minLength={signup ? 8 : 1}
                       autoComplete={
                         signup ? "new-password" : "current-password"
                       }
                     />
-                  </label>
+                    <button
+                      type="button"
+                      aria-label={
+                        showPassword ? "Hide password" : "Show password"
+                      }
+                      onClick={() => setShowPassword(!showPassword)}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
                 </>
               )}
               {error && <p role="alert">{error}</p>}
@@ -374,13 +393,26 @@ export default function Page() {
             {screen === "auth" && registration === "open" && (
               <button
                 className="link"
+                disabled={busy}
                 onClick={() => {
                   setSignup(!signup);
+                  setShowPassword(false);
                   setError("");
                 }}
               >
                 {signup ? "Back to sign in" : "Create an account"}
               </button>
+            )}
+            {screen === "auth" && !signup && (
+              <details className="help">
+                <summary>Need help signing in?</summary>
+                <p>
+                  Check your password manager first. EventRelay doesn’t send
+                  reset emails. Ask a workspace owner about access with a
+                  replacement account. If you’re the only owner, you’ll need
+                  your original credentials.
+                </p>
+              </details>
             )}
           </>
         )}

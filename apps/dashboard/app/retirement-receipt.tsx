@@ -1,17 +1,21 @@
 "use client";
 import { useState } from "react";
 import { api, message, shortId } from "./client";
+import { eventName } from "./display";
+import { CopyId } from "./copy-id";
 
 type Entry = { id: string; event: string };
 export type Receipt = { canceled: Entry[]; inFlight: Entry[] };
-type Selected = { id: string; receipt: Receipt };
+type Selected = { id: string; receipt: Receipt; name: string };
 type Retired = { id: string; types: string[]; retiredAt: string };
 
 export function RetirementReceipt({
+  names,
   root,
   latest,
   inspect,
 }: {
+  names: Record<string, string>;
   root: string;
   latest: Selected | null;
   inspect: (event: string, selected: Selected) => void;
@@ -43,7 +47,10 @@ export function RetirementReceipt({
     <div className="retirements">
       {selected && (
         <section aria-label="Retirement receipt">
-          <h3>Endpoint retired · {shortId(selected.id)}</h3>
+          <h3>
+            Endpoint retired · {selected.name}{" "}
+            <CopyId id={selected.id} label="endpoint" />
+          </h3>
           <p role="status">
             {selected.receipt.canceled.length} canceled ·{" "}
             {selected.receipt.inFlight.length} in flight at retirement
@@ -95,11 +102,23 @@ export function RetirementReceipt({
                   disabled={busy}
                   onClick={() =>
                     void load(async () => {
-                      select(await api<Selected>(`${root}/endpoints/${ep.id}`));
+                      const result = await api<{ receipt: Receipt }>(
+                        `${root}/endpoints/${ep.id}`,
+                      );
+                      select({
+                        id: ep.id,
+                        receipt: result.receipt,
+                        name:
+                          names[ep.id] ||
+                          ep.types.map(eventName).join(", ") ||
+                          "Endpoint",
+                      });
                     })
                   }
                 >
-                  {ep.types.join(", ") || "Endpoint"} · {shortId(ep.id)}
+                  {names[ep.id] ||
+                    ep.types.map(eventName).join(", ") ||
+                    "Endpoint"}
                 </button>{" "}
                 <small>{new Date(ep.retiredAt).toLocaleString()}</small>
               </li>

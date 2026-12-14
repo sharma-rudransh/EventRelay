@@ -32,6 +32,8 @@ The browser uses a signed, HttpOnly session cookie. [Verify it is Secure over HT
 
 These entries do not contain the issued token, password, event body or receiver URL. Someone using the same browser profile may still see the labels. Use a dedicated profile. Resolve unconfirmed creations before clearing site data.
 
+**Personal endpoint names** are optional. The tab keeps them in `sessionStorage` with the account, organization and endpoint IDs across reloads and sign-out. They are not sent to the server. Use non-sensitive labels. To remove a name, clear **Personal name** and select **Save name**.
+
 If a key request is unconfirmed, reconnect and use **Retry key request** in the same tab, account and organization. This can create the key if the original request never arrived. If it already exists, the retry identifies the key without revealing its token again. Revoke a key whose token you lost before creating a replacement. Dismissing a token does not revoke it.
 
 **Event submissions work differently.** Their retry state lives in memory. Use **Retry submission** before reloading or signing out, since either action loses the original submission key. If the outcome remains uncertain, do not publish again with a new key.
