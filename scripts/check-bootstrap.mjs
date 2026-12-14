@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -15,7 +15,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { bootstrap } from "./bootstrap.mjs";
+import { bootstrap, prepareInstallation } from "./bootstrap.mjs";
 import { checkDelivery } from "./delivery-fixture.mjs";
 import { isolatedEnvironment } from "./fixture-environment.mjs";
 
@@ -36,17 +36,64 @@ const run = (command, ...args) =>
 const docker = (...args) => run("docker", ...args);
 const compose = (...args) =>
   docker("compose", "-p", project, "--profile", "app", ...args);
+const sql = (query) =>
+  compose("exec", "-T", "db", "psql", "-U", "eventrelay", "-Atc", query);
 const counts = () =>
-  compose(
-    "exec",
-    "-T",
-    "db",
-    "psql",
-    "-U",
-    "eventrelay",
-    "-Atc",
-    'SELECT (SELECT count(*) FROM "user"), (SELECT count(*) FROM session)',
+  sql('SELECT (SELECT count(*) FROM "user"), (SELECT count(*) FROM session)');
+
+async function checkLostSession() {
+  // Withhold stdin so the provisioner pauses after the empty-user check.
+  const child = spawn(
+    "docker",
+    [
+      "compose",
+      "-p",
+      project,
+      "--profile",
+      "app",
+      "run",
+      "--rm",
+      "--no-deps",
+      "-T",
+      "api",
+      "node",
+      "apps/api/src/bootstrap-account.ts",
+    ],
+    { cwd: root, env, stdio: ["pipe", "ignore", "ignore"], timeout: 45000 },
   );
+  const exited = once(child, "close");
+  try {
+    const deadline = Date.now() + 30000;
+    while (
+      sql(`SELECT pg_terminate_backend(pid, 3000) FROM pg_stat_activity
+      WHERE usename = 'eventrelay_api' AND state = 'idle'
+        AND query = 'SELECT 1 FROM "user" LIMIT 1'
+        AND pid IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted)`) !==
+      "t"
+    ) {
+      assert.ok(
+        child.exitCode === null && Date.now() < deadline,
+        "No waiting provisioner",
+      );
+      await delay(250);
+    }
+    child.stdin.end(
+      JSON.stringify({
+        email: "interrupted@example.test",
+        password: randomUUID(),
+      }),
+    );
+    assert.equal((await exited)[0], 1);
+    assert.equal(
+      counts(),
+      "0|0",
+      "A disconnected provisioner must not write on a new connection",
+    );
+  } finally {
+    child.stdin.destroy();
+    await exited;
+  }
+}
 
 async function checkClosed(origin) {
   const request = (path, options) =>
@@ -106,6 +153,17 @@ async function smoke() {
   const options = { root, apiPort, pgPort: 0 };
   const credentials = { email: "first@example.test" };
   assert.ok(!existsSync(file) && !existsSync(join(root, "node_modules")));
+  // Model two fresh checkouts that both saw no volumes before either claimed
+  // the project. The losing checkout must never publish its credentials.
+  const other = join(root, "competing", project);
+  mkdirSync(join(other, "scripts"), { recursive: true });
+  for (const path of [
+    "compose.yaml",
+    ".env.example",
+    "scripts/bootstrap-env.ps1",
+  ])
+    copyFileSync(join(root, path), join(other, path));
+  prepareInstallation(other, project, apiPort, 0);
   await assert.rejects(
     bootstrap({
       ...options,
@@ -118,6 +176,17 @@ async function smoke() {
     /Interrupted before confirmation/,
   );
   assert.equal(counts(), "0|0");
+  await assert.rejects(
+    bootstrap({ ...options, root: other }),
+    /Another installation owns/,
+  );
+  assert.ok(!existsSync(join(other, ".env")));
+  renameSync(join(other, ".env.bootstrap.pending"), join(other, ".env"));
+  await assert.rejects(
+    bootstrap({ ...options, root: other }),
+    /Another installation owns/,
+  );
+  await checkLostSession();
   const original = fingerprint();
   if (process.platform === "win32") {
     // Check the OS result independently of the setup helper. Never put

@@ -2,9 +2,11 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   readFileSync,
   rmdirSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -32,7 +34,7 @@ function seal(text) {
   return `# EventRelay bootstrap ${createHash("sha256").update(text).digest("hex")}\n${text}`;
 }
 
-function windowsEnvironment(root, input) {
+function windowsEnvironment(root, pending, input) {
   const result = spawnSync(
     join(
       process.env.SystemRoot,
@@ -46,6 +48,7 @@ function windowsEnvironment(root, input) {
       "-NonInteractive",
       "-File",
       join(root, "scripts", "bootstrap-env.ps1"),
+      ...(pending ? ["-Pending"] : []),
       ...(input === undefined ? ["-Check"] : []),
     ],
     { cwd: root, input, timeout: 15000 },
@@ -72,6 +75,18 @@ function configuration(template, project, apiPort, pgPort) {
   return seal(
     `${text}\nAPI_PORT=${apiPort}\nCOMPOSE_PROJECT_NAME=${project}\nEVENTRELAY_APP_IMAGE=${project}-app:local\n`,
   );
+}
+
+export function prepareInstallation(root, project, apiPort, pgPort) {
+  const template = readFileSync(join(root, ".env.example"), "utf8");
+  const contents = configuration(template, project, apiPort, pgPort);
+  if (process.platform === "win32") windowsEnvironment(root, true, contents);
+  else
+    writeFileSync(join(root, ".env.bootstrap.pending"), contents, {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
 }
 
 async function promptAccount(password) {
@@ -113,6 +128,7 @@ export async function bootstrap({
 } = {}) {
   const env = isolatedEnvironment();
   const file = join(root, ".env");
+  const pending = file + ".bootstrap.pending";
   const lock = file + ".bootstrap.lock";
   function docker(args, failure, input, timeout = 30000) {
     const result = spawnSync("docker", args, {
@@ -169,7 +185,8 @@ export async function bootstrap({
   try {
     const defaults = config(".env.example");
     const project = defaults.name;
-    if (!existsSync(file)) {
+    const installing = !existsSync(file);
+    if (installing && !existsSync(pending)) {
       const volumes = docker(
         ["volume", "ls", "--format", "{{.Name}}"],
         "Cannot check existing Docker volumes.",
@@ -182,22 +199,18 @@ export async function bootstrap({
         throw Error(
           "Found existing installation volumes. Recover the original .env before starting.",
         );
-      const template = readFileSync(join(root, ".env.example"), "utf8");
-      const contents = configuration(template, project, apiPort, pgPort);
-      if (process.platform === "win32") windowsEnvironment(root, contents);
-      else
-        writeFileSync(file, contents, { flag: "wx", mode: 0o600, flush: true });
-      console.log(
-        "Created private .env. Keep a secure backup with your installation data.",
-      );
+      prepareInstallation(root, project, apiPort, pgPort);
     }
-    const text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
+    const source = installing ? pending : file;
+    const text = readFileSync(source, "utf8").replaceAll("\r\n", "\n");
     if (text !== seal(text.slice(text.indexOf("\n") + 1)))
       throw Error(
-        "Existing .env is manual or modified. Follow the manual Compose instructions in README.md.",
+        installing
+          ? "Incomplete pending setup. See docs/account-recovery.md before retrying."
+          : "Existing .env is manual or modified. Follow the manual Compose instructions in README.md.",
       );
-    if (process.platform === "win32") windowsEnvironment(root);
-    const { name, services } = config(".env");
+    if (process.platform === "win32") windowsEnvironment(root, installing);
+    const { name, services, volumes } = config(source);
     const api = services.api.environment;
     if (
       name !== project ||
@@ -208,6 +221,46 @@ export async function bootstrap({
       throw Error(
         "Expected the original local project with registration closed. Check README.md.",
       );
+
+    // Docker atomically creates a named volume or returns the existing one
+    // without changing its labels. Only the first configuration may start
+    // Compose, even when two checkouts pass the preliminary volume check.
+    const volume = volumes["postgres-data"].name;
+    const label = "io.eventrelay.bootstrap";
+    const fingerprint = createHash("sha256").update(text).digest("hex");
+    if (installing)
+      docker(
+        [
+          "volume",
+          "create",
+          "--label",
+          `com.docker.compose.project=${project}`,
+          "--label",
+          "com.docker.compose.volume=postgres-data",
+          "--label",
+          `${label}=${fingerprint}`,
+          volume,
+        ],
+        "Could not reserve the PostgreSQL volume. Retry with the same checkout.",
+      );
+    const labels = JSON.parse(
+      docker(
+        ["volume", "inspect", "--format", "{{json .Labels}}", volume],
+        "PostgreSQL volume unavailable. Check the original Docker daemon and installation.",
+      ),
+    );
+    if (labels?.[label] !== fingerprint)
+      throw Error(
+        "Another installation owns the PostgreSQL volume. Use the original checkout and configuration.",
+      );
+    if (installing) {
+      // Publish the already private file without overwriting a concurrent .env.
+      linkSync(pending, file);
+      unlinkSync(pending);
+      console.log(
+        "Created private .env. Keep a secure backup with your installation data.",
+      );
+    }
 
     const run = (args, message, input, timeout) =>
       docker([...compose, ".env", ...args], message, input, timeout);

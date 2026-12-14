@@ -1,9 +1,10 @@
-param([switch]$Check)
+param([switch]$Check, [switch]$Pending)
 
 # Windows PowerShell 5.1: supply a protected ACL at creation, before writing
 # any bytes. Never change permissions on an existing installation.
 $ErrorActionPreference = 'Stop'
 $path = Join-Path $PSScriptRoot '..\.env'
+if ($Pending) { $path += '.bootstrap.pending' }
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 if ($Check) {
     $file = [IO.File]::Open($path, 'Open', 'Read', 'Read')
