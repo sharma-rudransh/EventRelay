@@ -355,7 +355,7 @@ test("overview shortcuts open the first send and mobile navigation returns focus
   await expect(page.getByLabel("Event type", { exact: true })).toBeFocused();
   await page.getByLabel("Choose event type").selectOption("invoice.created");
   await expect(
-    page.getByText("Matching endpoints: Invoice created"),
+    page.getByText("Matching endpoints at last refresh: Invoice created"),
   ).toBeVisible();
   await page.getByRole("button", { name: "Add field" }).click();
   for (const width of [390, 1024]) {

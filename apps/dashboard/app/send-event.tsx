@@ -217,13 +217,18 @@ export function SendEvent({
           />
           {!pending && (
             <p className="recipient-preview" aria-live="polite">
-              {!type.trim()
-                ? "Choose an event to see where it will go."
-                : !matches
-                  ? "Checking available endpoints…"
-                  : matches.length
-                    ? `Matching endpoints: ${matches.join(", ")}`
-                    : "No enabled endpoint matches. Publishing will save this event without sending a webhook."}
+              {!type.trim() ? (
+                "Choose an event type to preview matching endpoints."
+              ) : (
+                <>
+                  {!matches
+                    ? "Endpoint preview unavailable."
+                    : matches.length
+                      ? `Matching endpoints at last refresh: ${matches.join(", ")}.`
+                      : "No enabled endpoints matched at last refresh."}{" "}
+                  EventRelay checks subscriptions again when you publish.
+                </>
+              )}
             </p>
           )}
           <EventData

@@ -259,7 +259,9 @@ test("a double click, lost response and retry keep one submission; Send another 
   await expect(page.getByLabel("Event type", { exact: true })).toHaveValue(
     "Order created",
   );
-  await expect(page.getByText(/No enabled endpoint matches/)).toBeVisible();
+  await expect(page.locator(".recipient-preview")).toHaveText(
+    "No enabled endpoints matched at last refresh. EventRelay checks subscriptions again when you publish.",
+  );
   await page.getByLabel("Field name 1").fill("id");
   await page.getByLabel("Value 1").fill("42");
   await page.getByLabel("Type 1", { exact: true }).selectOption("number");
