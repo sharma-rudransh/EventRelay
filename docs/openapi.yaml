@@ -44,7 +44,7 @@ paths:
                 properties:
                   status: { type: string, enum: [ready] }
         "503":
-          description: The database probe failed or exceeded its deadline
+          description: The database probe failed or exceeded its deadline, or the API is shutting down
           content:
             application/json:
               schema:

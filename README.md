@@ -41,7 +41,7 @@ For an existing `.env`, custom settings or an upgrade, follow the [manual Compos
 On the persistent installation, try the built-in receiver without an API key:
 
 1. In **Endpoints**, enter `order.created`, select **Controlled receiver** and choose **Add endpoint**.
-2. In **Events → Send event**, use `order.created` as the event type and `{"orderId":"order-42"}` as the JSON data.
+2. In **Events → Send event**, enter `order.created` as the event type. Choose **Edit JSON** and replace `{}` with `{"orderId":"order-42"}`.
 3. Select **Publish event**, then **Inspect event**. Look for HTTP `200` on the delivery attempt.
 
 In **Failure Lab**, try **Temporary failure** to see a `503` followed by an automatic retry. **Permanent rejection** returns `410` and creates a dead letter. Replaying it sends another request to the same rejecting receiver.

@@ -2,7 +2,7 @@
 
 ## Run the disposable demo
 
-From the repository root, with Node 24.20 or later in the 24.x line and Docker Compose v2 running:
+From the repository root, use Node 24.20 or later in the 24.x line and a running Docker engine with Compose supporting `up --wait --wait-timeout`:
 
 ```sh
 npm run demo
