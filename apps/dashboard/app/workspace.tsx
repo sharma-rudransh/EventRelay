@@ -1376,7 +1376,7 @@ export function Workspace({
                     Use the controlled receiver for tests. HTTPS endpoints start
                     paused until you verify and activate them through the API.
                   </p>
-                  <form className="inline-form" onSubmit={add}>
+                  <form className="subscription-form" onSubmit={add}>
                     <EventTypeField types={eventTypes} />
                     <label>
                       Receiver

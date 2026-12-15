@@ -454,6 +454,9 @@ dialog::backdrop {
   [data-compact="false"] .sidebar::before {
     mask: url("./rail-mask.svg") center / 100% 100% no-repeat;
   }
+  [data-compact="false"] .sidebar {
+    padding-right: 26px;
+  }
   [data-compact="false"] .sidebar-head {
     padding: 0 0 17px 6px;
     border-bottom: 1px solid var(--rule);
@@ -1576,6 +1579,7 @@ dialog::backdrop {
 }
 .event-compose,
 .lab-form,
+.subscription-form,
 .inline-form,
 .key-secret,
 .inspect-title,
@@ -1620,6 +1624,28 @@ dialog::backdrop {
 .inline-form label,
 .inbox-fields label {
   flex: 1 1 164px;
+}
+.subscription-form {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+@media (min-width: 901px) {
+  .subscription-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+  /* Share label and control rows. Only the event type has a hint below. */
+  .subscription-form > .type-field {
+    grid-row: 1 / 4;
+    grid-template-rows: subgrid;
+  }
+  .subscription-form > label {
+    grid-row: 1 / 3;
+    grid-template-rows: subgrid;
+  }
+  .subscription-form > button {
+    grid-area: 2 / 3;
+  }
 }
 .inbox-filters {
   gap: 16px;
