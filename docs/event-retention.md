@@ -21,7 +21,7 @@ Use the intended Compose project and database. First update the app image and ap
 
 If cleanup ran during the window, the snapshot and source may both lack an event that was published, delivered and then expired. A receiver receipt cannot recover its publish key or attempt history. Use independently preserved records covering the gap or a verified later recovery point with complete evidence. If you cannot establish what was sent and reconcile its effects, keep publishing and workers stopped; do not republish to fill the gap.
 
-1. Leave all schedulers stopped for upgrade or password rotation. Add `RETENTION_DB_PASSWORD` to the installation environment: generate a separate 64-character hex secret as in the README. Apply migration 024 before provisioning. It adds a lock-only column and a login identity record; it does not create a login or run cleanup. Provision the login, then preview the next batch:
+1. Leave all schedulers stopped for upgrade or password rotation. [Generate a separate 64-character hex secret](installation.md#configure-the-installation) for `RETENTION_DB_PASSWORD` and set it in the installation environment. Apply migration 024 before provisioning. It adds a lock-only column and a login identity record; it does not create a login or run cleanup. Provision the login, then preview the next batch:
 
    ```sh
    docker compose --profile retention run --rm --no-deps provision-retention

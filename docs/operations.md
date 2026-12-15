@@ -4,7 +4,7 @@ Use the installation's Compose project and configuration. Start with the [queue 
 
 ## Check delivery health
 
-`/health` checks whether the API process responds. Docker checks `/ready` instead: it asks PostgreSQL for `SELECT 1` through the API's pool, with a one-second response budget. A `503` means the database could not be reached or queried in time. A `200` does not test writes, schema compatibility, the worker or the receiver.
+`/health` checks whether the API process responds. Docker checks `/ready` instead: it asks PostgreSQL for `SELECT 1` through the API's pool, with a one-second response budget. `/ready` returns `503` if the probe fails, times out or the API is [shutting down](#shutdown-and-restart). A `200` does not test writes, schema compatibility, the worker or the receiver.
 
 ### Inspect the queue
 
