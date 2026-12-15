@@ -19,6 +19,7 @@
 !apps/dashboard/app/
 !apps/dashboard/app/**
 !apps/dashboard/*.mjs
+!apps/dashboard/next-polyfills.txt
 !apps/dashboard/tsconfig.json
 !apps/dashboard/public/
 !apps/dashboard/public/licenses/
