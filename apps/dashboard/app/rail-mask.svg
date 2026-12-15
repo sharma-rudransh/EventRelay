@@ -1,3 +1,3 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 252 800" preserveAspectRatio="none">
-  <path fill="white" d="M0 0H252V32C252 144 232 250 232 400S252 656 252 768V800H0Z"/>
+  <path fill="white" d="M0 0H252V26Q228 400 252 774V800H0Z"/>
 </svg>
