@@ -264,12 +264,22 @@ async function checkRelease() {
       "utf8",
     ),
   ]);
-  for (const [path, expected] of [
+  for (const [path, ...expected] of [
     ["/", /EventRelay/],
     ["/licenses/eventrelay.txt", /MIT License[\s\S]+EventRelay contributors/],
     [
       "/licenses/dashboard.txt",
-      /Lucide Icons and Contributors[\s\S]+Cole Bemis/,
+      /Lucide Icons and Contributors/,
+      /Cole Bemis/,
+      /Mark Erikson/,
+      /Michel Weststrate/,
+      /^react-redux .+$/m,
+      /Dan Abramov/,
+      /Michael Mclaughlin/,
+      /Lodash copyright notice/,
+      /Mike Bostock/,
+      /Blake Embrey/,
+      /Denis Pushkarev/,
     ],
     ["/licenses/ibm-plex-sans.txt", /SIL OPEN FONT LICENSE/i],
     ["/licenses/ibm-plex-mono.txt", /SIL OPEN FONT LICENSE/i],
@@ -280,7 +290,8 @@ async function checkRelease() {
     });
     assert.equal(response.status, 200, path);
     const body = await response.text();
-    assert.match(body, expected, path);
+    for (const pattern of expected)
+      assert.match(body, pattern, `${path}: ${pattern}`);
   }
   // Kill the Node child of the container init, not the container via Docker
   // stop/kill: an operator stop deliberately suppresses automatic restart.
