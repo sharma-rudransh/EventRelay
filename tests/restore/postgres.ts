@@ -64,6 +64,8 @@ export async function withCluster<T>(
       await db.end();
     }
   } finally {
-    execFileSync("docker", ["rm", "-f", container], { timeout: 30_000 });
+    execFileSync("docker", ["rm", "--force", "--volumes", container], {
+      timeout: 30_000,
+    });
   }
 }

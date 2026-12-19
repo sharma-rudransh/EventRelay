@@ -504,6 +504,28 @@ async function recover(
   }
 }
 
+it("removes the disposable PostgreSQL volume even when a drill fails", async () => {
+  const failure = new Error("interrupted drill");
+  let volume = "";
+  await expect(
+    withCluster(async (_db, container) => {
+      volume = execFileSync(
+        "docker",
+        ["inspect", "--format", "{{range .Mounts}}{{.Name}}{{end}}", container],
+        { encoding: "utf8" },
+      ).trim();
+      expect(volume).toMatch(/^[a-f0-9]{64}$/);
+      throw failure;
+    }),
+  ).rejects.toBe(failure);
+  const remaining = execFileSync(
+    "docker",
+    ["volume", "ls", "-q", "--filter", `name=${volume}`],
+    { encoding: "utf8" },
+  );
+  expect(remaining.trim()).toBe("");
+}, 180_000);
+
 it("restores a signed delivery, a paused endpoint and a durable receipt across installations", async () => {
   const dir = await mkdtemp(join(tmpdir(), "eventrelay-installation-restore-"));
   console.log(`Disposable restore drill directory: ${dir}`);
